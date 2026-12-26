@@ -10,8 +10,8 @@ const TOPICS = [
   { id: 'people', name: 'Люди и семья',
     dict: 'la famille=семья|la mère=мать|maman=мама|papa=папа|le père=отец|le frère=брат|la sœur=сестра|le fils=сын|la fille=дочь|le mari=муж|la femme=женщина|l’homme=мужчина|l’enfant=ребёнок|le bébé=младенец|la grand-mère=бабушка|le grand-père=дедушка|l’oncle=дядя|la tante=тётя|le cousin=двоюродный брат|l’ami=друг|l’amie=подруга|le mariage=свадьба|la naissance=рождение|gentil=добрый|méchant=злой|jeune=молодой|vieux=старый|l’invité=гость|le couple=пара',
     stems: 'родител родствен внук внуч муж жен парен девуш подруг друзь дружб характер parent famil amitié copain copine divorc petit-fils' },
-  { id: 'feelings', name: 'Чувства и мысли',
-    dict: 'heureux=счастливый|triste=грустный|content=довольный|fatigué=уставший|en colère=сердитый|la joie=радость|la peur=страх|l’amour=любовь|aimer=любить|détester=ненавидеть|espérer=надеяться|penser=думать|croire=верить|rêver=мечтать|le rêve=мечта|l’espoir=надежда|la tristesse=грусть|s’inquiéter=беспокоиться|la confiance=доверие|regretter=сожалеть|la honte=стыд|jaloux=ревнивый|fier=гордый|surpris=удивлённый|le souvenir=воспоминание|l’ennui=скука|pleurer=плакать|rire=смеяться|le bonheur=счастье|la colère=гнев',
+  { id: 'feelings', name: 'Чувства и эмоции',
+    dict: 'heureux=счастливый|triste=грустный|content=довольный|fatigué=уставший|en colère=сердитый|la joie=радость|la peur=страх|l’amour=любовь|aimer=любить|détester=ненавидеть|espérer=надеяться|rêver=мечтать|le rêve=мечта|l’espoir=надежда|la tristesse=грусть|s’inquiéter=беспокоиться|la confiance=доверие|regretter=сожалеть|la honte=стыд|jaloux=ревнивый|fier=гордый|surpris=удивлённый|le souvenir=воспоминание|l’ennui=скука|pleurer=плакать|rire=смеяться|le bonheur=счастье|la colère=гнев',
     stems: 'чувств настроен волнен тревог обид рад груст счаст люб ненавид удивл émotion sentiment inquiét amour ennuy déçu' },
   { id: 'health', name: 'Здоровье и тело',
     dict: 'la santé=здоровье|la tête=голова|la main=рука|le bras=рука|la jambe=нога|le pied=ступня|l’œil=глаз|les yeux=глаза|le nez=нос|la bouche=рот|l’oreille=ухо|la dent=зуб|le cœur=сердце|le ventre=живот|le dos=спина|les cheveux=волосы|la peau=кожа|le sang=кровь|le médecin=врач|l’hôpital=больница|le médicament=лекарство|la pharmacie=аптека|la maladie=болезнь|malade=больной|la fièvre=температура|la douleur=боль|le rhume=простуда|la toux=кашель|guérir=выздоравливать|l’ordonnance=рецепт врача|la grossesse=беременность|le doigt=палец|le genou=колено',
@@ -46,5 +46,11 @@ const TOPICS = [
   { id: 'phrases', name: 'Фразы для общения',
     dict: 'bonjour=здравствуйте|salut=привет|au revoir=до свидания|merci=спасибо|s’il vous plaît=пожалуйста|de rien=не за что|excusez-moi=извините|pardon=простите|oui=да|non=нет|bonsoir=добрый вечер|bonne nuit=спокойной ночи|à bientôt=до скорого|d’accord=хорошо|bien sûr=конечно|peut-être=может быть|comment ça va=как дела|je ne comprends pas=я не понимаю|bon courage=удачи|félicitations=поздравляю|enchanté=приятно познакомиться|cependant=однако|pourtant=тем не менее|donc=следовательно|parce que=потому что',
     stems: '' },
-  { id: 'other', name: 'Разное', dict: '', stems: '' },
+  // Темы без своего словарика: слова попадают сюда по смыслу (lexicon.js)
+  { id: 'mind', name: 'Мысли и решения', dict: 'penser=думать|croire=верить', stems: '' },
+  { id: 'talk', name: 'Речь и общение', dict: '', stems: '' },
+  { id: 'actions', name: 'Движения и действия', dict: '', stems: '' },
+  { id: 'change', name: 'Изменения и результат', dict: '', stems: '' },
+  { id: 'qualities', name: 'Качества и описания', dict: '', stems: '' },
+  { id: 'society', name: 'Общество и закон', dict: '', stems: '' },
 ];

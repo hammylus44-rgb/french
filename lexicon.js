@@ -1,0 +1,51 @@
+// Темы по смыслу. Файлы words-fr.txt и words-ru.txt подготовлены заранее, всё считается в телефоне.
+// Строка: слово, три ближайшие темы (буквы), уверенность в каждой (цифры 0–9), род существительного (m, f, x).
+// Прописная буква рода значит, что слово бывает и не существительным.
+const LEX_TOPICS = ['food', 'home', 'people', 'feelings', 'mind', 'health', 'work', 'study', 'travel', 'city', 'clothes', 'nature', 'time', 'leisure', 'tech', 'society', 'talk', 'actions', 'change', 'qualities'];
+const lexFr = new Map(), lexRu = new Map(); // порядок в lexFr: от частых слов к редким
+const lexiconReady = Promise.all([['words-fr.txt', lexFr], ['words-ru.txt', lexRu]].map(async ([file, map]) => {
+  const r = await fetch(file);
+  if (!r.ok) throw Error(file);
+  for (const line of (await r.text()).split('\n')) {
+    const i = line.indexOf(' ');
+    const w = line.slice(0, i).replace(/ё/g, 'е');
+    if (i > 0 && !map.has(w)) map.set(w, line.slice(i + 1));
+  }
+}));
+lexiconReady.catch(() => {});
+
+const SUBJECT = /^(?:(?:je|tu|il|elle|on|nous|vous|ils|elles|ça|ca|c'est|ce sont|est-ce|qu'est-ce) |j'|c'|ça$)/;
+const SMALL = new Set('le la les un une des du de d l à au aux en et ou se s me m te t ne n pas y dans sur pour par avec sans être avoir faire в на с и к от до по из за для о об не быть у'.split(' '));
+
+// Темы слов одной стороны: средняя уверенность по значимым словам
+function topicWeights(text, map) {
+  const list = norm(text).split(/[^a-zà-ÿœæа-яё-]+/i).filter(Boolean), main = list.filter(w => !SMALL.has(w));
+  const sum = {};
+  let n = 0;
+  for (const w of main.length ? main : list) {
+    const code = /^([a-t]{3})(\d{3})/.exec(map.get(w) || '');
+    if (!code) continue;
+    n++;
+    for (let i = 0; i < 3; i++) { const id = LEX_TOPICS[code[1].charCodeAt(i) - 97]; sum[id] = (sum[id] || 0) + (+code[2][i] + 0.5) / 10; }
+  }
+  for (const id in sum) sum[id] /= n;
+  return sum;
+}
+
+// Возвращает { id, sure, near }: лучшую тему, уверенность и ближайшие варианты. allowed — темы, которые сейчас есть.
+function guessTopic(fr, ru, allowed) {
+  const ok = id => allowed.includes(id), done = id => ({ id, sure: true, near: [id] });
+  const known = byFr.get(noArticle(fr)) || [], exact = known.find(e => norm(e.ru) === norm(ru)) || known[0];
+  if (exact && ok(exact.topic)) return done(exact.topic);
+  const text = norm(fr);
+  if (ok('phrases') && (SUBJECT.test(text) || /[?!]\s*$/.test(fr) || tokens(fr).length >= 5)) return done('phrases');
+  const a = topicWeights(fr, lexFr), b = topicWeights(ru, lexRu), sum = {};
+  for (const m of [a, b]) for (const id in m) if (ok(id)) sum[id] = (sum[id] || 0) + m[id];
+  const best = Object.entries(sum).sort((x, y) => y[1] - x[1]).slice(0, 3);
+  if (!best.length) {
+    const id = guessByList(fr, ru);
+    return ok(id) ? { id, sure: false, near: [id] } : { id: '', sure: false, near: [] };
+  }
+  const total = Object.values(sum).reduce((x, y) => x + y, 0);
+  return { id: best[0][0], sure: best[0][1] / total > 0.45 && best[0][1] > 1.3 * (best[1]?.[1] || 0), near: best.map(x => x[0]) };
+}

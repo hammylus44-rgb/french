@@ -24,7 +24,8 @@ for (const t of TOPICS) {
 const lookup = (text, from) =>
   (from === 'fr' ? byFr.get(noArticle(text)) : byRu.get(norm(text))) || [];
 
-function guessTopic(fr, ru) {
+// Запасной способ, пока словарь смыслов не загружен. По нему же видно, какие старые слова разложены автоматически.
+function guessByList(fr, ru) {
   const exact = byFr.get(noArticle(fr)) || [];
   const both = exact.find(e => norm(e.ru) === norm(ru));
   if (both || exact.length) return (both || exact[0]).topic;

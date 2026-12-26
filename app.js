@@ -5,7 +5,7 @@ const show = (...kids) => view.replaceChildren(...kids.filter(Boolean));
 const KEY = 'french-app-v1', KEY_SERVICE = 'french-app-service';
 
 // ---------- хранение ----------
-const fresh = () => ({ v: 1, words: [], topics: [], renamed: {}, front: 'fr', savedAt: 0, unsaved: 0 });
+const fresh = () => ({ v: 1, words: [], topics: [], renamed: {}, hidden: [], front: 'fr', savedAt: 0, unsaved: 0 });
 let state = fresh(), storageBroken = false;
 function readState() {
   const raw = localStorage.getItem(KEY);
@@ -19,6 +19,7 @@ if (!storageBroken && state.words.length) try { localStorage.setItem(KEY, JSON.s
 // Возвращает false, если телефон не дал сохранить. Тогда прежнее состояние восстанавливается.
 function change(fn) {
   const before = JSON.stringify(state);
+  dropUndo(); // «Вернуть» относится только к последнему изменению
   fn(state);
   try {
     if (storageBroken) throw 0;
@@ -41,9 +42,35 @@ function setService(part) {
 // ---------- темы ----------
 const allTopics = () => [
   ...state.topics,
-  ...TOPICS.map(t => ({ id: t.id, name: state.renamed[t.id] || t.name })),
+  ...TOPICS.filter(t => !state.hidden.includes(t.id)).map(t => ({ id: t.id, name: state.renamed[t.id] || t.name })),
 ];
-const topicOf = id => allTopics().find(t => t.id === id) || allTopics().find(t => t.id === 'other');
+// Сюда попадают только слова, тему которых не удалось определить. Пустой эта плитка не показывается.
+const NO_TOPIC = { id: 'other', name: 'Без темы' };
+const topicOf = id => allTopics().find(t => t.id === id) || NO_TOPIC;
+const usedTopics = () => [...allTopics(), NO_TOPIC].filter(t => wordsIn(t.id).length);
+const guess = (fr, ru, except) => guessTopic(fr, ru, allTopics().map(t => t.id).filter(id => id !== except));
+// Находит тему по названию, возвращает удалённую встроенную или создаёт новую
+function topicByName(s, title) {
+  const same = allTopics().find(t => norm(t.name) === norm(title));
+  if (same) return same.id;
+  const gone = TOPICS.find(t => s.hidden.includes(t.id) && norm(s.renamed[t.id] || t.name) === norm(title));
+  if (gone) { s.hidden = s.hidden.filter(id => id !== gone.id); return gone.id; }
+  const id = newId();
+  s.topics.unshift({ id, name: title });
+  return id;
+}
+// Тему слова выбрал человек? У старых слов отметки нет, поэтому сравниваем с прежним способом.
+const byHand = w => w.hand ?? guessByList(w.fr, w.ru) !== w.topic;
+// Раскладывает по темам слова, оставшиеся без темы
+function sortLoose() {
+  const moves = state.words.filter(w => topicOf(w.topic) === NO_TOPIC).map(w => [w.id, guess(w.fr, w.ru).id]).filter(m => m[1]);
+  if (!moves.length) return;
+  const to = new Map(moves);
+  if (change(s => s.words.forEach(w => { if (to.has(w.id)) { w.topic = to.get(w.id); w.hand = false; } }))) {
+    if (!sheet.open && place.page !== 'review') render();
+    toast(`Разложено по темам: ${nWords(moves.length)}`);
+  }
+}
 const wordsIn = id => state.words.filter(w => topicOf(w.topic).id === id);
 const plural = (n, a, b, c) => `${n} ${n % 10 === 1 && n % 100 !== 11 ? a : n % 10 > 1 && n % 10 < 5 && (n % 100 < 10 || n % 100 > 20) ? b : c}`;
 const nWords = n => plural(n, 'слово', 'слова', 'слов');
@@ -65,6 +92,7 @@ const ICONS = {
   mic: 'M12 3.500a3 3 0 0 1 3 3v5a3 3 0 0 1-6 0v-5a3 3 0 0 1 3-3zM5.500 11.500a6.500 6.500 0 0 0 13 0M12 18v3',
   sound: 'M4 9.500v5h3.500L12 18.500v-13L7.500 9.500zM15.500 9a4.200 4.200 0 0 1 0 6M18 6.500a8 8 0 0 1 0 11',
   swap: 'M4 9h15l-4-4M20 15H5l4 4', back: 'M15 5l-7 7 7 7', close: 'M6 6l12 12M18 6L6 18', next: 'M9 5l7 7-7 7',
+  trash: 'M5 7h14M10 7V4.500h4V7M7 7l1 12.500h8L17 7M10.500 11v5M13.500 11v5',
   gear: 'M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4', plus: 'M12 5v14M5 12h14', edit: 'M4 20l1-4L16.500 4.500l3 3L8 19z', shuffle: 'M4 7h3c5 0 5 10 10 10h3l-2.500-2.500M20 17l-2.500 2.500M4 17h3c2 0 3-1.500 4-3.200M14 8.500c.8-.9 1.700-1.500 3-1.500h3l-2.500-2.500M20 7l-2.500 2.500',
 };
 function icon(name) {
@@ -73,20 +101,39 @@ function icon(name) {
   return s;
 }
 const iconBtn = (name, label, onclick) => h('button', { class: 'icon', type: 'button', 'aria-label': label, onclick }, icon(name));
-let toastTimer;
-function toast(text) {
-  const t = $('#toast');
-  t.textContent = text; t.classList.add('on');
-  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('on'), 3500);
+let toastTimer, undoState = '';
+const toastBox = $('#toast');
+function toast(text, undo) {
+  (sheet.open ? sheet : document.body).append(toastBox); // иначе открытое окно закроет сообщение собой
+  toastBox.replaceChildren(h('span', {}, text), undo ? h('button', { type: 'button', onclick: undoLast }, 'Вернуть') : '');
+  toastBox.classList.add('on');
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => toastBox.classList.remove('on'), undo ? 10000 : 3500);
+}
+function dropUndo() {
+  if (!undoState) return;
+  undoState = ''; toastBox.classList.remove('on');
+}
+// Изменение, которое можно отменить кнопкой «Вернуть»
+function changeWithUndo(fn, text) {
+  const before = JSON.stringify(state);
+  if (!change(fn)) return false;
+  undoState = before; toast(text, true);
+  return true;
+}
+function undoLast() {
+  const before = undoState;
+  if (!before) return;
+  if (change(() => { state = JSON.parse(before); })) { render(); toast('Всё вернулось на место'); }
 }
 function openSheet(...kids) {
   sheetRun++;
+  document.body.append(toastBox);
   sheet.replaceChildren(...kids.filter(Boolean));
   if (!sheet.open) sheet.showModal();
   sheet.scrollTop = 0;
 }
 sheet.addEventListener('click', e => { if (e.target === sheet) sheet.close(); });
-sheet.addEventListener('close', () => { sheetRun++; });
+sheet.addEventListener('close', () => { sheetRun++; document.body.append(toastBox); });
 let sheetRun = 0;
 const sheetTop = title => h('div', { class: 'top' }, h('h2', { style: 'flex:1' }, title), iconBtn('close', 'Закрыть', () => sheet.close()));
 function ask(title, text, yes, fn) {
@@ -289,23 +336,36 @@ async function pickWord(raw, cfr, cru) {
 // ---------- добавить или изменить слово ----------
 function topicSelect(value) {
   const s = h('select', { class: 'field' }, allTopics().map(t => h('option', { value: t.id }, t.name)), h('option', { value: '+' }, '+ Новая тема'));
-  s.value = value;
+  if (!value) s.prepend(h('option', { value: '', disabled: true }, 'Выберите тему'));
+  s.value = value || '';
   return s;
 }
 function editWord(w) {
   const old = w.id && state.words.find(x => x.id === w.id);
-  let touched = !!old || !!w.topic;
+  let touched = !!old || !!w.topic, chosen = old ? old.hand : !!w.topic;
   const field = (tag, value, label, extra = {}) => { const e = h(tag, { class: 'field', value: value || '', ...extra }); return [e, h('label', {}, label, e)]; };
   const [fr, frL] = field('input', w.fr, 'По-французски', { lang: 'fr', autocapitalize: 'off' });
   const [ru, ruL] = field('input', w.ru, 'По-русски', { autocapitalize: 'off' });
   const [cfr, cfrL] = field('textarea', w.cfr, 'Пример, где встречается слово', { lang: 'fr' });
   const [cru, cruL] = field('textarea', w.cru, 'Перевод примера');
   const [name, nameL] = field('input', '', 'Название новой темы', { maxLength: 40 });
-  const topic = topicSelect(w.topic ? topicOf(w.topic).id : guessTopic(w.fr || '', w.ru || ''));
+  const first = w.topic ? topicOf(w.topic) : NO_TOPIC;
+  const topic = topicSelect(first === NO_TOPIC ? '' : first.id);
+  // Если приложение не уверено, рядом видны ближайшие темы
+  const near = h('div', { class: 'variants' });
+  const showNear = g => near.replaceChildren(...(g.sure || !g.near.length ? [] : [h('span', { class: 'mute', style: 'width:100%' }, 'Подходящие темы:'),
+    ...g.near.map(id => h('button', { type: 'button', onclick: () => { topic.value = id; nameL.hidden = true; touched = chosen = true; } }, topicOf(id).name))]));
   nameL.hidden = true;
-  const auto = () => { if (!touched) topic.value = guessTopic(fr.value, ru.value); };
+  const auto = () => {
+    if (touched) return;
+    const g = fr.value.trim() || ru.value.trim() ? guess(fr.value, ru.value) : { id: '', sure: true, near: [] };
+    if (!g.id && !topic.querySelector('[value=""]')) topic.prepend(h('option', { value: '', disabled: true }, 'Выберите тему'));
+    topic.value = g.id; showNear(g);
+  };
+  if (!touched) auto();
+  else if (old && first === NO_TOPIC) showNear({ ...guess(old.fr, old.ru), sure: false });
   fr.addEventListener('input', auto); ru.addEventListener('input', auto);
-  topic.addEventListener('change', () => { touched = true; nameL.hidden = topic.value !== '+'; if (!nameL.hidden) name.focus(); });
+  topic.addEventListener('change', () => { touched = chosen = true; nameL.hidden = topic.value !== '+'; if (!nameL.hidden) name.focus(); });
   const find = h('button', { class: 'btn soft', type: 'button', onclick: async () => {
     if (!fr.value.trim()) return fr.focus();
     find.disabled = true; find.textContent = 'Ищу…';
@@ -331,17 +391,14 @@ function editWord(w) {
     if (!data.ru) return ru.focus();
     const title = name.value.trim();
     if (topic.value === '+' && !title) return name.focus();
+    if (!topic.value) { topic.focus(); return toast('Выберите тему для этого слова.'); }
     const twin = state.words.find(x => x.id !== w.id && noArticle(x.fr) === noArticle(data.fr) && norm(x.ru) === norm(data.ru));
     if (twin) return toast(`Это слово уже есть в теме «${topicOf(twin.topic).name}».`);
     const ok = change(s => {
       let id = topic.value;
-      if (id === '+') {
-        const same = allTopics().find(t => norm(t.name) === norm(title));
-        id = same ? same.id : newId();
-        if (!same) s.topics.unshift({ id, name: title });
-      }
-      if (old) Object.assign(s.words.find(x => x.id === w.id), data, { topic: id });
-      else s.words.push({ id: savedId = newId(), ...data, topic: id, t: Date.now() });
+      if (id === '+') id = topicByName(s, title);
+      if (old) Object.assign(s.words.find(x => x.id === w.id), data, { topic: id, hand: chosen });
+      else s.words.push({ id: savedId = newId(), ...data, topic: id, hand: !!chosen, t: Date.now() });
       s.unsaved++;
       w.topic = id;
     });
@@ -352,10 +409,8 @@ function editWord(w) {
   };
   const add = h('button', { class: 'btn', type: 'button', onclick: save }, old ? 'Сохранить' : 'Добавить');
   const variants = h('div', { class: 'variants' });
-  const form = h('div', { class: 'stack' }, frL, ruL, variants, h('label', {}, 'Тема', topic), nameL, cfrL, cruL, find, add,
-    old && h('button', { class: 'btn danger', type: 'button', onclick: () => ask('Удалить слово?', `«${old.fr}» исчезнет из карточек и списка.`, 'Удалить', () => {
-      if (change(s => { s.words = s.words.filter(x => x.id !== w.id); s.unsaved++; })) render();
-    }) }, 'Удалить слово'));
+  const form = h('div', { class: 'stack' }, frL, ruL, variants, h('label', {}, 'Тема', topic), near, nameL, cfrL, cruL, find, add,
+    old && h('button', { class: 'btn danger', type: 'button', onclick: () => removeWord(old) }, 'Удалить слово'));
   const quick = !old && !w.fr && !w.ru;
   openSheet(sheetTop(old ? 'Изменить слово' : 'Новое слово'), quick && quickEntry(), form);
   if (!old && w.fr && !w.cfr) loadExample(w.fr);
@@ -404,6 +459,14 @@ function editWord(w) {
 }
 
 // ---------- слово и его контекст ----------
+function removeWord(w) {
+  if (sheet.open) sheet.close();
+  if (changeWithUndo(s => { s.words = s.words.filter(x => x.id !== w.id); s.unsaved++; }, `Слово «${w.fr}» удалено`)) render();
+}
+// Строка списка: слово открывается по нажатию, рядом корзина
+const wordRow = (w, ...more) => h('div', { class: 'word-row' },
+  h('button', { class: 'word', onclick: () => viewWord(w) }, h('b', { lang: 'fr' }, w.fr), h('span', {}, w.ru), ...more),
+  iconBtn('trash', `Удалить слово ${w.fr}`, () => removeWord(w)));
 function marked(text, word) {
   const key = singular(noArticle(word).toLowerCase()), i = key.length > 1 ? text.toLowerCase().replace(/’/g, "'").indexOf(key) : -1;
   return i < 0 ? [text] : [text.slice(0, i), h('mark', {}, text.slice(i, i + key.length)), text.slice(i + key.length)];
@@ -415,7 +478,8 @@ function viewWord(w) {
       h('div', { class: 'box stack', style: 'background:var(--bg);margin:6px 0' }, h('p', { class: 'mute' }, 'В контексте'),
         w.cfr ? h('div', { class: 'row' }, h('p', { lang: 'fr', style: 'flex:1;font-size:20px' }, marked(w.cfr, w.fr)), soundBtn(w.cfr)) : h('p', {}, 'Примера пока нет. Нажмите «Изменить», чтобы подобрать его или вписать свой.'),
         w.cru && h('p', {}, w.cru)),
-      h('button', { class: 'btn soft', onclick: () => editWord({ ...w }) }, 'Изменить')));
+      h('button', { class: 'btn soft', onclick: () => editWord({ ...w }) }, 'Изменить'),
+      state.words.some(x => x.id === w.id) && h('button', { class: 'btn danger', onclick: () => removeWord(w) }, 'Удалить слово')));
 }
 
 // ---------- тренировка ----------
@@ -425,7 +489,7 @@ function drawTrain() {
   if (g) return g.i >= g.items.length ? drawScore() : drawTest();
   if (lines.on) return drawLines();
   if (train.topic && !wordsIn(train.topic).length) train.topic = '';
-  const used = allTopics().filter(t => wordsIn(t.id).length);
+  const used = usedTopics();
   const pick = h('select', { class: 'field', onchange: () => { train.topic = pick.value; render(); } }, h('option', { value: '' }, 'Все темы'), used.map(t => h('option', { value: t.id }, t.name)));
   pick.value = train.topic;
   const words = train.topic ? wordsIn(train.topic) : state.words;
@@ -505,17 +569,18 @@ function drawScore() {
 // ---------- карточки ----------
 let place = { page: 'topics' }; // topics | groups | review
 function drawCards() {
-  if (place.page === 'groups' && !allTopics().some(t => t.id === place.topic)) place = { page: 'topics' };
+  if (place.page === 'groups' && topicOf(place.topic).id !== place.topic) place = { page: 'topics' };
   if (place.page === 'groups') return drawGroups();
   if (place.page === 'review') return drawReview();
-  const used = allTopics().map(t => ({ ...t, n: wordsIn(t.id).length })).filter(t => t.n || state.topics.some(x => x.id === t.id));
+  const used = [...allTopics(), NO_TOPIC].map(t => ({ ...t, n: wordsIn(t.id).length })).filter(t => t.n || state.topics.some(x => x.id === t.id));
   show(
     h('div', { class: 'top' }, h('h1', {}, 'Карточки')),
     h('div', { class: 'row', style: 'margin-bottom:14px' }, h('button', { class: 'btn', onclick: () => editWord({}) }, '+ Слово'), h('button', { class: 'btn soft', onclick: () => nameTopic() }, '+ Тема')),
+    state.words.length > 0 && h('button', { class: 'btn soft', style: 'margin-bottom:14px', onclick: openResort }, 'Пересобрать темы'),
     backupHint(),
     used.length
       ? h('div', { class: 'tiles' }, used.map(t => h('button', { class: 'tile', onclick: () => { place = { page: 'groups', topic: t.id }; render(true); } }, h('b', {}, t.name), h('span', { class: 'chip' }, nWords(t.n)))))
-      : h('div', { class: 'box stack' }, h('h2', {}, 'Здесь появятся ваши темы'), h('p', {}, 'Нажмите «+ Слово» и напишите его по-французски или по-русски. Перевод и тема подберутся сами.')),);
+      : h('div', { class: 'box stack' }, h('h2', {}, 'Здесь появятся ваши темы'), h('p', {}, 'Нажмите «+ Слово» и напишите его по-французски или по-русски. Перевод и тема подберутся сами.')));
 }
 function nameTopic(t) {
   const input = h('input', { class: 'field', value: t?.name || '', maxLength: 40 });
@@ -526,22 +591,74 @@ function nameTopic(t) {
       if (allTopics().some(x => x.id !== t?.id && norm(x.name) === norm(name))) return toast('Такая тема уже есть.');
       const ok = change(s => {
         const own = t && s.topics.find(x => x.id === t.id);
-        if (own) own.name = name; else if (t) s.renamed[t.id] = name; else s.topics.unshift({ id: newId(), name });
+        if (own) own.name = name; else if (t) s.renamed[t.id] = name; else topicByName(s, name);
         s.unsaved++;
       });
       if (ok) { sheet.close(); render(); }
     } }, 'Сохранить'),
-    t && state.topics.some(x => x.id === t.id) && h('button', { class: 'btn danger', onclick: () => ask('Удалить тему?', 'Слова останутся и перейдут в «Разное».', 'Удалить тему', () => {
-      if (change(s => { s.words.forEach(w => { if (w.topic === t.id) w.topic = 'other'; }); s.topics = s.topics.filter(x => x.id !== t.id); s.unsaved++; })) { place = { page: 'topics' }; render(); }
-    }) }, 'Удалить тему')));
+    t && h('button', { class: 'btn danger', onclick: () => removeTopic(t) }, 'Удалить тему')));
+}
+function removeTopic(t) {
+  const n = wordsIn(t.id).length;
+  const drop = withWords => {
+    sheet.close();
+    const to = new Map(wordsIn(t.id).map(w => [w.id, guess(w.fr, w.ru, t.id).id || NO_TOPIC.id]));
+    const ok = changeWithUndo(s => {
+      if (withWords) s.words = s.words.filter(w => !to.has(w.id));
+      else s.words.forEach(w => { if (to.has(w.id)) { w.topic = to.get(w.id); w.hand = false; } });
+      if (s.topics.some(x => x.id === t.id)) s.topics = s.topics.filter(x => x.id !== t.id); else s.hidden.push(t.id);
+      s.unsaved++;
+    }, `Тема «${t.name}» удалена`);
+    if (ok) { place = { page: 'topics' }; render(true); }
+  };
+  openSheet(sheetTop(`Удалить тему «${t.name}»?`), h('div', { class: 'stack' },
+    h('p', {}, n ? `В ней ${nWords(n)}. Что с ними сделать?` : 'В этой теме нет слов.'),
+    h('button', { class: 'btn', onclick: () => drop(false) }, n ? 'Перенести слова в другие темы' : 'Удалить тему'),
+    n > 0 && h('button', { class: 'btn danger', onclick: () => drop(true) }, 'Удалить вместе со словами'),
+    h('button', { class: 'btn soft', onclick: () => sheet.close() }, 'Отмена')));
+}
+// Пересборка: сначала видно, что куда перейдёт. Темы, выбранные вручную, не трогаем.
+async function openResort() {
+  try { await lexiconReady; } catch { return toast('Не получилось загрузить словарь тем. Проверьте интернет и откройте приложение снова.'); }
+  const rows = state.words.filter(w => topicOf(w.topic) === NO_TOPIC || !byHand(w)).map(w => ({ w, now: topicOf(w.topic), g: guess(w.fr, w.ru) }))
+    .filter(r => r.g.id && r.g.id !== r.now.id)
+    .map(r => {
+      const stay = `Оставить: ${r.now.name}`, first = r.g.near, rest = allTopics().filter(t => !first.includes(t.id) && t.id !== r.now.id);
+      const pick = h('select', { class: 'field', 'aria-label': `Тема для ${r.w.fr}` }, h('option', { value: '' }, stay),
+        [...first.filter(id => id !== r.now.id).map(topicOf), ...rest].map(t => h('option', { value: t.id }, t.name)));
+      pick.value = r.g.sure || r.now === NO_TOPIC ? r.g.id : '';
+      return { ...r, pick };
+    });
+  if (!rows.length) return toast('Все слова уже на своих местах.');
+  openSheet(sheetTop('Пересобрать темы'), h('div', { class: 'stack' },
+    h('p', { class: 'mute' }, 'Проверьте, куда перейдут слова. Тему можно поменять прямо здесь. Слова, которым вы сами выбрали тему, останутся на месте.'),
+    ...rows.map(r => h('div', { class: 'stack', style: 'gap:6px' }, h('p', {}, h('b', { lang: 'fr' }, r.w.fr), ` — ${r.w.ru}`),
+      h('p', { class: 'mute' }, `Сейчас: ${r.now.name}${r.g.sure ? '' : '. Приложение не уверено'}`), r.pick)),
+    h('button', { class: 'btn', onclick: () => {
+      const to = new Map(rows.map(r => [r.w.id, r])), n = rows.filter(r => r.pick.value).length;
+      sheet.close();
+      if (changeWithUndo(s => {
+        for (const w of s.words) {
+          const r = to.get(w.id);
+          if (!r) continue;
+          if (r.pick.value) w.topic = r.pick.value;
+          w.hand = r.pick.value !== r.g.id; // оставленные и выбранные здесь темы больше не предлагаем менять
+        }
+        s.unsaved++;
+      }, n ? `Перенесено: ${nWords(n)}` : 'Темы остались прежними')) render();
+    } }, 'Готово'),
+    h('button', { class: 'btn soft', onclick: () => sheet.close() }, 'Отмена')));
 }
 function drawGroups() {
-  const t = topicOf(place.topic), gs = groupsOf(wordsIn(t.id));
+  const t = topicOf(place.topic), own = wordsIn(t.id), gs = groupsOf(own), real = t !== NO_TOPIC;
   show(
-    h('div', { class: 'top' }, iconBtn('back', 'Все темы', () => { place = { page: 'topics' }; render(true); }), h('h1', {}, t.name), iconBtn('edit', 'Изменить тему', () => nameTopic(t))),
-    h('button', { class: 'btn', style: 'margin-bottom:14px', onclick: () => editWord({ topic: t.id }) }, '+ Слово в эту тему'),
+    h('div', { class: 'top' }, iconBtn('back', 'Все темы', () => { place = { page: 'topics' }; render(true); }), h('h1', {}, t.name),
+      real && iconBtn('edit', 'Изменить название темы', () => nameTopic(t)), real && iconBtn('trash', 'Удалить тему', () => removeTopic(t))),
+    real && h('button', { class: 'btn', style: 'margin-bottom:14px', onclick: () => editWord({ topic: t.id }) }, '+ Слово в эту тему'),
     gs.length ? h('div', { class: 'tiles' }, gs.map((g, i) => h('button', { class: 'tile group', onclick: () => startReview(t.id, i) }, h('b', {}, `Группа ${i + 1}`), h('span', { class: 'chip' }, nWords(g.length)))))
-      : h('div', { class: 'box' }, 'В этой теме пока нет слов.'));
+      : h('div', { class: 'box' }, 'В этой теме пока нет слов.'),
+    own.length > 0 && h('h2', { style: 'margin:22px 0 10px' }, 'Слова темы'),
+    own.length > 0 && h('div', { class: 'box', style: 'padding-block:4px' }, own.map(w => wordRow(w))));
 }
 function startReview(topic, group) {
   place = { page: 'review', topic, group, ids: groupsOf(wordsIn(topic))[group].map(w => w.id), i: 0 };
@@ -591,12 +708,11 @@ function drawWords() {
     const q = norm(filter.q);
     const found = state.words.filter(w => (!filter.topic || topicOf(w.topic).id === filter.topic) && (!q || norm([w.fr, w.ru, w.cfr, w.cru].join(' ')).includes(q))).reverse();
     list.replaceChildren(found.length
-      ? h('div', { class: 'box', style: 'padding-block:4px' }, found.map(w => h('button', { class: 'word', onclick: () => viewWord(w) },
-        h('b', { lang: 'fr' }, w.fr), h('span', {}, w.ru), w.cfr && h('em', { lang: 'fr' }, w.cfr), w.cru && h('em', { style: 'font-style:normal' }, w.cru), h('span', { class: 'chip' }, topicOf(w.topic).name))))
+      ? h('div', { class: 'box', style: 'padding-block:4px' }, found.map(w => wordRow(w, w.cfr && h('em', { lang: 'fr' }, w.cfr), w.cru && h('em', { style: 'font-style:normal' }, w.cru), h('span', { class: 'chip' }, topicOf(w.topic).name))))
       : h('div', { class: 'box' }, state.words.length ? 'Ничего не нашлось.' : 'Список пока пуст. Добавьте первое слово кнопкой с плюсом или из переводчика.'));
   };
   const search = h('input', { class: 'field', type: 'search', placeholder: 'Найти слово', value: filter.q, 'aria-label': 'Найти слово', oninput: () => { filter.q = search.value; fill(); } });
-  const used = allTopics().filter(t => wordsIn(t.id).length);
+  const used = usedTopics();
   if (!used.some(t => t.id === filter.topic)) filter.topic = '';
   const pick = h('select', { class: 'field', 'aria-label': 'Тема', onchange: () => { filter.topic = pick.value; fill(); } }, h('option', { value: '' }, 'Все темы'), used.map(t => h('option', { value: t.id }, t.name)));
   pick.value = filter.topic;
@@ -618,7 +734,7 @@ function backupHint() {
 }
 async function backup() {
   const d = new Date(), day = [d.getFullYear(), d.getMonth() + 1, d.getDate()].map(n => String(n).padStart(2, '0')).join('-');
-  const data = JSON.stringify({ app: 'french', v: 1, words: state.words, topics: state.topics, renamed: state.renamed }, null, 1);
+  const data = JSON.stringify({ app: 'french', v: 1, words: state.words, topics: state.topics, renamed: state.renamed, hidden: state.hidden }, null, 1);
   const file = new File([data], `french-words-${day}.json`, { type: 'application/json' });
   const count = state.unsaved;
   try {
@@ -643,11 +759,13 @@ async function restore(file) {
       if (!str(w?.fr) || !str(w.ru) || !w.fr.trim() || !w.ru.trim()) continue;
       if (s.words.some(x => x.id === w.id || (noArticle(x.fr) === noArticle(w.fr) && norm(x.ru) === norm(w.ru)))) continue;
       cleanWord(w);
-      s.words.push({ id: str(w.id) ? w.id : newId(), fr: w.fr, ru: w.ru, cfr: str(w.cfr) ? w.cfr : '', cru: str(w.cru) ? w.cru : '', topic: str(w.topic) ? w.topic : 'other', t: +w.t || Date.now() });
+      s.words.push({ id: str(w.id) ? w.id : newId(), fr: w.fr, ru: w.ru, cfr: str(w.cfr) ? w.cfr : '', cru: str(w.cru) ? w.cru : '', topic: str(w.topic) ? w.topic : 'other', ...(typeof w.hand === 'boolean' && { hand: w.hand }), t: +w.t || Date.now() });
       added++;
     }
+    // Удалённая тема остаётся удалённой, только если в ней нет слов
+    s.hidden = TOPICS.map(t => t.id).filter(id => (s.hidden.includes(id) || (Array.isArray(d.hidden) && d.hidden.includes(id))) && !s.words.some(w => w.topic === id));
   });
-  if (ok) { sheet.close(); render(); toast(added ? `Добавлено из копии: ${nWords(added)}` : 'Все слова из копии уже есть.'); }
+  if (ok) { sheet.close(); render(); toast(added ? `Добавлено из копии: ${nWords(added)}` : 'Все слова из копии уже есть.'); lexiconReady.then(sortLoose, () => {}); }
 }
 function openSettings() {
   const file = h('input', { type: 'file', accept: '.json,application/json', hidden: true, onchange: () => file.files[0] && restore(file.files[0]) });
@@ -666,7 +784,7 @@ function openSettings() {
       if (v && !mail.checkValidity()) return toast('Проверьте адрес почты.');
       if (setService({ email: v })) toast(v ? 'Почта сохранена' : 'Почта убрана');
     } }, 'Сохранить почту'),
-    h('p', { class: 'mute' }, 'Текст для перевода отправляется в MyMemory или Google, а слова для поиска примеров — в Tatoeba. Примеры берутся из Tatoeba (лицензия CC BY 2.0 FR).')));
+    h('p', { class: 'mute' }, 'Текст для перевода отправляется в MyMemory или Google, а слова для поиска примеров — в Tatoeba. Примеры берутся из Tatoeba (лицензия CC BY 2.0 FR). Темы подбираются по словарям ConceptNet Numberbatch (CC BY-SA 4.0) и Lefff (LGPLLR).')));
 }
 
 function openGoogle() {
@@ -717,5 +835,6 @@ if ('serviceWorker' in navigator && location.protocol === 'https:') {
   }).catch(() => {});
 }
 render();
+lexiconReady.then(sortLoose, () => {});
 try { if (localStorage.getItem('french-app-voice-loading')) { loadingMark(false); voiceFallback('В прошлый раз голосовой ввод закрыл приложение: телефону, видимо, не хватило памяти.'); } } catch {}
 if (storageBroken) toast('Не удалось прочитать сохранённые слова. Новые слова сейчас не сохранятся.');
