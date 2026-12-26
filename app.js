@@ -62,6 +62,7 @@ function h(tag, props = {}, ...kids) {
   return e;
 }
 const ICONS = {
+  mic: 'M12 3.500a3 3 0 0 1 3 3v5a3 3 0 0 1-6 0v-5a3 3 0 0 1 3-3zM5.500 11.500a6.500 6.500 0 0 0 13 0M12 18v3',
   sound: 'M4 9.500v5h3.500L12 18.500v-13L7.500 9.500zM15.500 9a4.200 4.200 0 0 1 0 6M18 6.500a8 8 0 0 1 0 11',
   swap: 'M4 9h15l-4-4M20 15H5l4 4', back: 'M15 5l-7 7 7 7', close: 'M6 6l12 12M18 6L6 18', next: 'M9 5l7 7-7 7',
   gear: 'M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4', plus: 'M12 5v14M5 12h14', edit: 'M4 20l1-4L16.500 4.500l3 3L8 19z', shuffle: 'M4 7h3c5 0 5 10 10 10h3l-2.500-2.500M20 17l-2.500 2.500M4 17h3c2 0 3-1.500 4-3.200M14 8.500c.8-.9 1.700-1.500 3-1.500h3l-2.500-2.500M20 7l-2.500 2.500',
@@ -106,6 +107,63 @@ function speak(text) {
 }
 const soundBtn = text => iconBtn('sound', 'Послушать', e => { e.stopPropagation(); speak(text); });
 
+// ---------- голосовой ввод ----------
+// На iPhone распознавание с иконки «Домой» есть не во всех версиях iOS, а иногда микрофон включается, но слова не приходят.
+// Поэтому после явного отказа или двух пустых попыток подряд кнопки прячутся до обновления iOS, и остаётся микрофон на клавиатуре.
+const Speech = window.SpeechRecognition || window.webkitSpeechRecognition;
+const KEY_VOICE = 'french-app-voice-off';
+const voice = { rec: null, lang: '', empty: 0, off: !Speech };
+try { if (localStorage.getItem(KEY_VOICE) === navigator.userAgent) voice.off = true; } catch {}
+const KEYBOARD_HINT = 'Чтобы диктовать, нажмите на поле, а затем на микрофон на клавиатуре. Язык диктовки совпадает с языком клавиатуры.';
+function stopVoice() {
+  const rec = voice.rec;
+  voice.rec = null; voice.lang = '';
+  if (rec) try { rec.abort(); } catch {}
+}
+function listen(lang, onText, onChange) {
+  if (voice.rec) { const same = voice.lang === lang; stopVoice(); onChange(); if (same) return; }
+  if ('speechSynthesis' in window) speechSynthesis.cancel();
+  const rec = new Speech();
+  let timer, text = '';
+  const end = message => {
+    if (voice.rec !== rec) return;
+    clearTimeout(timer); stopVoice(); onChange();
+    if (message) toast(message);
+  };
+  const turnOff = () => {
+    voice.off = true;
+    try { localStorage.setItem(KEY_VOICE, navigator.userAgent); } catch {}
+    end('Голосовой ввод здесь не сработал. Диктуйте через микрофон на клавиатуре.');
+  };
+  const silent = () => ++voice.empty >= 2 ? turnOff() : end('Ничего не услышал. Попробуйте ещё раз.');
+  const wait = (ms, fn) => { clearTimeout(timer); timer = setTimeout(fn, ms); };
+  rec.lang = lang === 'fr' ? 'fr-FR' : 'ru-RU';
+  rec.interimResults = true; rec.continuous = false; rec.maxAlternatives = 1;
+  rec.onresult = e => {
+    if (voice.rec !== rec) return;
+    text = [...e.results].map(x => x[0].transcript).join(' ').replace(/\s+/g, ' ').trim();
+    if (!text) return;
+    voice.empty = 0;
+    const last = e.results[e.results.length - 1].isFinal;
+    onText(text, false);
+    // Если iPhone не пришлёт «готово», считаем фразу законченной после паузы
+    if (last) { end(); onText(text, true); } else wait(2500, () => { end(); onText(text, true); });
+  };
+  rec.onerror = e => {
+    if (voice.rec !== rec) return;
+    if (e.error === 'service-not-allowed' || e.error === 'language-not-supported') turnOff();
+    else if (e.error === 'not-allowed') end('Нет доступа к микрофону. Разрешите его или диктуйте через микрофон на клавиатуре.');
+    else if (e.error === 'network') end('Для голосового ввода нужен интернет.');
+    else silent();
+  };
+  rec.onend = () => { if (voice.rec !== rec) return; if (text) { end(); onText(text, true); } else silent(); };
+  voice.rec = rec; voice.lang = lang;
+  try { rec.start(); } catch { return turnOff(); }
+  wait(12000, silent);
+  onChange();
+}
+document.addEventListener('visibilitychange', () => { if (document.hidden && voice.rec) { stopVoice(); if (tab === 'translate') drawVoice(); } });
+
 // ---------- переводчик ----------
 const tr = { from: 'fr', text: '', list: [], source: '', busy: false, error: '', run: 0 };
 const frOf = () => tr.from === 'fr' ? tr.source : tr.list[0];
@@ -127,16 +185,30 @@ function drawTranslate() {
   });
   const swap = iconBtn('swap', 'Поменять языки местами', () => {
     const answer = tr.list[0];
-    tr.run++; tr.from = tr.from === 'fr' ? 'ru' : 'fr';
+    stopVoice(); tr.run++; tr.from = tr.from === 'fr' ? 'ru' : 'fr';
     Object.assign(tr, { text: answer || '', list: [], source: '', error: '', busy: false });
     render();
   });
   show(
     h('div', { class: 'top' }, h('h1', {}, 'Переводчик'), iconBtn('gear', 'Настройки и копия слов', openSettings)),
     installHint(),
-    h('div', { class: 'box' }, h('div', { class: 'langs' }, a, swap, b), input),
+    h('div', { class: 'box' }, h('div', { class: 'langs' }, a, swap, b), input, h('div', { id: 'voice' })),
     go, h('div', { style: 'height:14px' }), out);
+  drawVoice();
   drawAnswer();
+}
+function drawVoice() {
+  const box = $('#voice');
+  if (!box) return;
+  if (voice.off) return box.replaceChildren(h('p', { class: 'mute' }, KEYBOARD_HINT));
+  const put = (text, done) => {
+    if (tab !== 'translate' || !$('#src')) return;
+    $('#src').value = text; $('#src').dispatchEvent(new Event('input'));
+    if (done) runTranslate();
+  };
+  box.replaceChildren(h('div', { class: 'row' }, [['fr', 'Французский'], ['ru', 'Русский']].map(([lang, name]) => h('button', {
+    class: 'voice', type: 'button', 'aria-label': `Сказать: ${name}`, 'aria-pressed': String(voice.lang === lang), onclick: () => listen(lang, put, drawVoice),
+  }, icon('mic'), voice.lang === lang ? 'Слушаю…' : name))));
 }
 
 function drawAnswer() {
@@ -595,7 +667,7 @@ function render(top) {
   document.querySelectorAll('#tabs button').forEach(b => b.dataset.tab === tab ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'));
   if (top) scrollTo(0, 0);
 }
-function go(t) { if (t === 'cards') place = { page: 'topics' }; tab = t; render(true); }
+function go(t) { stopVoice(); if (t === 'cards') place = { page: 'topics' }; tab = t; render(true); }
 document.querySelectorAll('#tabs button').forEach(b => b.addEventListener('click', () => go(b.dataset.tab)));
 addEventListener('storage', e => { if (e.key === KEY) { try { state = readState(); if (!sheet.open) render(); } catch {} } });
 document.addEventListener('touchstart', () => {}, { passive: true });
