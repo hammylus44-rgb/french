@@ -107,42 +107,104 @@ function speak(text) {
 }
 const soundBtn = text => iconBtn('sound', 'Послушать', e => { e.stopPropagation(); speak(text); });
 
-// ---------- диктовка ----------
-// Распознавание речи внутри веб-страницы на iPhone ненадёжно: микрофон включается, а слова не приходят (bugs.webkit.org 321436).
-// Поэтому диктуем через клавиатуру iPhone. Кнопка открывает её, а перевод запускается сам, когда текст перестал меняться.
-const dictation = { on: false, timer: 0 };
-function stopDictation() { clearTimeout(dictation.timer); dictation.on = false; }
-function startDictation() {
-  const input = $('#src');
-  if (tr.text) { input.value = ''; input.dispatchEvent(new Event('input')); }
-  tr.run++; Object.assign(tr, { list: [], source: '', error: '', busy: false });
-  dictation.on = true;
-  drawAnswer(); drawVoice();
-  input.focus(); // прямо в обработчике нажатия, иначе iPhone не откроет клавиатуру
+// ---------- голосовой ввод ----------
+const talk = { phase: '', lang: '', rec: null, run: 0, redraw: () => {} };
+function stopTalk() {
+  talk.run++;
+  talk.rec?.cancel();
+  Object.assign(talk, { phase: '', lang: '', rec: null });
 }
-function dictated() {
-  clearTimeout(dictation.timer);
-  if (dictation.on && tr.text.trim().length > 1) dictation.timer = setTimeout(() => { if (tab === 'translate' && !sheet.open) runTranslate(); }, 1600);
+// Кнопки «Французский» и «Русский». put получает распознанный текст.
+function voiceButtons(put) {
+  const box = h('div', { class: 'row' });
+  const draw = () => box.replaceChildren(...[['fr', 'Французский'], ['ru', 'Русский']].map(([lang, name]) => {
+    const mine = talk.phase && talk.lang === lang;
+    return h('button', { class: 'voice', type: 'button', 'aria-label': `Сказать: ${name}`, 'aria-pressed': String(!!mine), disabled: talk.phase === 'think',
+      onclick: () => mine ? talk.rec?.stop() : say(lang) }, icon('mic'), mine ? talk.phase === 'listen' ? 'Слушаю…' : 'Распознаю…' : name);
+  }));
+  const say = async lang => {
+    if (!voiceSupported()) return voiceFallback('На этом телефоне кнопка не работает.');
+    if ('speechSynthesis' in window) speechSynthesis.cancel();
+    stopTalk();
+    const run = talk.run;
+    if (!voiceReady[lang]) return voiceSetup(lang);
+    // Запись начинаем сразу, модель загружается параллельно
+    const rec = recordSpeech();
+    Object.assign(talk, { phase: 'listen', lang, rec, redraw: draw }); draw();
+    loadEngine(lang).catch(() => {});
+    let message = '', fallback = '';
+    try {
+      const sound = await rec.result;
+      if (run !== talk.run) return;
+      if (!sound) message = 'Ничего не услышал. Попробуйте ещё раз.';
+      else {
+        talk.phase = 'think'; draw();
+        const text = await recognizeSpeech(lang, sound.samples, sound.rate);
+        if (run !== talk.run) return;
+        if (norm(text)) put(tidy(text, true)); else message = 'Не разобрал. Попробуйте сказать ещё раз.';
+      }
+    } catch (e) {
+      if (run !== talk.run) return;
+      if (/^missing/.test(e?.message)) { voiceReady[lang] = false; fallback = 'Голосовые файлы нужно скачать заново.'; }
+      else fallback = e?.name === 'NotAllowedError' ? 'Нет доступа к микрофону. Разрешите его, когда iPhone спросит.' : 'Голосовой ввод не сработал.';
+    }
+    stopTalk(); draw();
+    if (message) toast(message);
+    if (fallback) voiceFallback(fallback);
+  };
+  draw();
+  return box;
 }
-// Диктовка пишет «Мама.» с большой буквы и с точкой. Для коротких слов это мешает поиску перевода.
+// Скачаны ли модели. Проверяем заранее, чтобы запись началась прямо в момент нажатия.
+const voiceReady = { fr: false, ru: false };
+if (voiceSupported()) for (const l of ['fr', 'ru']) voiceMissing(l).then(m => { voiceReady[l] = !m.length; }).catch(() => {});
+
+function voiceFallback(text) {
+  if (sheet.open) return toast(text + ' Можно диктовать через микрофон на клавиатуре.');
+  openSheet(sheetTop('Голосовой ввод'), h('div', { class: 'stack' }, h('p', {}, text),
+    h('p', {}, 'Запасной способ: нажмите на поле с текстом, затем на микрофон на клавиатуре iPhone. Язык диктовки такой же, как у клавиатуры, его меняет глобус.'),
+    h('button', { class: 'btn', onclick: () => sheet.close() }, 'Понятно')));
+}
+async function voiceSetup(lang) {
+  const inSheet = sheet.open;
+  const stop = new AbortController(), other = lang === 'fr' ? 'ru' : 'fr';
+  const names = { fr: 'французский', ru: 'русский' };
+  const size = async ls => { const m = new Map(); for (const l of ls) for (const [p, n] of await voiceMissing(l)) m.set(p, n); return Math.max(1, Math.round([...m.values()].reduce((a, b) => a + b, 0) / 1e6)); };
+  let one, both;
+  try { one = await size([lang]); both = voiceReady[other] ? 0 : await size([lang, other]); } catch { return voiceFallback('Телефон не даёт сохранить голосовые файлы.'); }
+  const bar = h('i', { style: 'width:0' }), status = h('p', { role: 'status', class: 'mute' });
+  const dialog = inSheet ? h('dialog', { class: 'over' }) : sheet;
+  const close = () => dialog.close();
+  const start = async langs => {
+    buttons.hidden = true; progress.hidden = false; status.textContent = 'Скачиваю. Не закрывайте приложение.';
+    try {
+      await voiceDownload(langs, p => { bar.style.width = p * 100 + '%'; status.textContent = `Скачано ${Math.floor(p * 100)}%. Не закрывайте приложение.`; }, stop.signal);
+      for (const l of langs) voiceReady[l] = true;
+      if (dialog.open) close();
+      toast('Готово. Нажмите на микрофон и говорите.');
+    } catch {
+      if (stop.signal.aborted) return;
+      buttons.hidden = false; progress.hidden = true; status.textContent = 'Загрузка прервалась. Проверьте интернет и нажмите ещё раз, она продолжится.';
+    }
+  };
+  const progress = h('div', { class: 'bar', hidden: true }, bar);
+  const buttons = h('div', { class: 'stack' },
+    both ? h('button', { class: 'btn', type: 'button', onclick: () => start([lang, other]) }, `Скачать оба языка, ${both} МБ`) : '',
+    h('button', { class: both ? 'btn soft' : 'btn', type: 'button', onclick: () => start([lang]) }, `Скачать только ${names[lang]}, ${one} МБ`));
+  const body = [h('div', { class: 'top' }, h('h2', { style: 'flex:1' }, 'Голосовой ввод'), iconBtn('close', 'Закрыть', close)), h('div', { class: 'stack' },
+    h('p', {}, 'Речь распознаётся прямо в телефоне, запись никуда не отправляется. Для этого нужно один раз скачать голосовые файлы, лучше через Wi-Fi.'), buttons, progress, status)];
+  if (inSheet) { dialog.append(...body); document.body.append(dialog); dialog.showModal(); dialog.addEventListener('close', () => { stop.abort(); dialog.remove(); }, { once: true }); }
+  else { openSheet(...body); dialog.addEventListener('close', () => stop.abort(), { once: true }); }
+}
+document.addEventListener('visibilitychange', () => { if (document.hidden) { if (talk.phase) { const d = talk.redraw; stopTalk(); d(); } dropEngine(); } });
+sheet.addEventListener('close', () => { if (talk.phase) { const d = talk.redraw; stopTalk(); d(); } });
+
+// При диктовке приходит «Мама.» с большой буквы и с точкой. Для коротких слов это мешает поиску перевода.
 const tidy = (text, spoken) => {
   if (tokens(text).length > 2) return text;
   const t = text.replace(/[.…]+$/, '');
   return spoken && t ? t[0].toLowerCase() + t.slice(1) : t;
 };
-function dictationHelp() {
-  const step = (n, text) => h('p', {}, h('b', {}, `${n}. `), text);
-  openSheet(sheetTop('Как диктовать'), h('div', { class: 'stack' },
-    step(1, 'Нажмите «Диктовать». Откроется клавиатура.'),
-    step(2, 'Нажмите на микрофон на клавиатуре и говорите. Перевод появится сам, когда вы закончите.'),
-    step(3, 'Язык диктовки такой же, как у клавиатуры. Чтобы его сменить, нажмите на глобус.'),
-    h('b', { style: 'margin-top:8px' }, 'Нет микрофона на клавиатуре'),
-    h('p', {}, 'Откройте «Настройки» iPhone, затем «Основные», «Клавиатура» и включите диктовку.'),
-    h('b', { style: 'margin-top:8px' }, 'Нет французского языка'),
-    h('p', {}, 'Там же откройте «Клавиатуры», добавьте новую клавиатуру и выберите французский.'),
-    h('button', { class: 'btn', onclick: () => sheet.close() }, 'Понятно')));
-}
-
 // ---------- переводчик ----------
 const tr = { from: 'fr', text: '', list: [], source: '', busy: false, error: '', run: 0 };
 const frOf = () => tr.from === 'fr' ? tr.source : tr.list[0];
@@ -159,29 +221,27 @@ function drawTranslate() {
       tr.text = input.value;
       const from = isCyr(tr.text) ? 'ru' : /[a-zà-ÿ]/i.test(tr.text) ? 'fr' : tr.from;
       if (from !== tr.from) { tr.from = from; a.textContent = name(from); b.textContent = name(from === 'fr' ? 'ru' : 'fr'); }
-      dictated();
     },
     onkeydown: e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); input.blur(); runTranslate(); } },
   });
   const swap = iconBtn('swap', 'Поменять языки местами', () => {
     const answer = tr.list[0];
-    stopDictation(); tr.run++; tr.from = tr.from === 'fr' ? 'ru' : 'fr';
+    stopTalk(); tr.run++; tr.from = tr.from === 'fr' ? 'ru' : 'fr';
     Object.assign(tr, { text: answer || '', list: [], source: '', error: '', busy: false });
     render();
   });
   show(
     h('div', { class: 'top' }, h('h1', {}, 'Переводчик'), iconBtn('gear', 'Настройки и копия слов', openSettings)),
     installHint(),
-    h('div', { class: 'box' }, h('div', { class: 'langs' }, a, swap, b), input, h('div', { id: 'voice' })),
+    h('div', { class: 'box' }, h('div', { class: 'langs' }, a, swap, b), input, voiceButtons(heard)),
     go, h('div', { style: 'height:14px' }), out);
-  drawVoice();
   drawAnswer();
 }
-function drawVoice() {
-  $('#voice')?.replaceChildren(h('div', { class: 'row' },
-    h('button', { class: 'voice', type: 'button', onclick: startDictation }, icon('mic'), 'Диктовать'),
-    h('button', { class: 'voice plain', type: 'button', onclick: dictationHelp }, 'Как это работает')),
-    dictation.on ? h('p', { class: 'mute', role: 'status', style: 'margin-top:10px' }, 'Теперь нажмите на микрофон на клавиатуре и говорите.') : '');
+function heard(text) {
+  const input = $('#src');
+  if (tab !== 'translate' || !input) return;
+  input.value = text; input.dispatchEvent(new Event('input'));
+  runTranslate();
 }
 
 function drawAnswer() {
@@ -203,8 +263,7 @@ function drawAnswer() {
 }
 
 async function runTranslate() {
-  clearTimeout(dictation.timer);
-  const text = tidy(tr.text.trim(), dictation.on);
+  const text = tidy(tr.text.trim());
   if (!text) return $('#src')?.focus();
   if (tr.busy && text === tr.source) return;
   const run = ++tr.run, from = tr.from;
@@ -216,7 +275,6 @@ async function runTranslate() {
   if (run !== tr.run) return;
   Object.assign(tr, { busy: false, list, error });
   drawAnswer();
-  if (dictation.on && list.length) $('#out').scrollIntoView({ block: 'nearest', behavior: 'smooth' });
 }
 
 async function pickWord(raw, cfr, cru) {
@@ -306,7 +364,7 @@ function editWord(w) {
   function quickEntry() {
     form.hidden = true;
     let turn = 0, timer, last = '';
-    const status = h('p', { class: 'mute', role: 'status' }, 'Перевод появится сам. Можно диктовать: микрофон есть на клавиатуре.');
+    const status = h('p', { class: 'mute', role: 'status' }, 'Перевод появится сам.');
     const manual = h('button', { class: 'btn text', type: 'button', onclick: () => { clearTimeout(timer); turn++; reveal(tidy(input.value.trim()), ''); status.textContent = ''; } }, 'Заполнить без перевода');
     const reveal = (text, answer) => {
       const ruTyped = isCyr(text);
@@ -341,7 +399,7 @@ function editWord(w) {
       onchange: run,
       onkeydown: e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); input.blur(); run(); } } });
     setTimeout(() => { if (sheet.contains(input)) input.focus(); }, 0);
-    return h('div', { class: 'stack', style: 'margin-bottom:14px' }, h('label', {}, 'Слово или фраза на французском или русском', input), status, manual);
+    return h('div', { class: 'stack', style: 'margin-bottom:14px' }, h('label', {}, 'Слово или фраза на французском или русском', input), voiceButtons(text => { input.value = text; last = ''; run(); }), status, manual);
   }
 }
 
@@ -643,7 +701,7 @@ function render(top) {
   document.querySelectorAll('#tabs button').forEach(b => b.dataset.tab === tab ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'));
   if (top) scrollTo(0, 0);
 }
-function go(t) { stopDictation(); if (t === 'cards') place = { page: 'topics' }; tab = t; render(true); }
+function go(t) { stopTalk(); if (t === 'cards') place = { page: 'topics' }; tab = t; render(true); }
 document.querySelectorAll('#tabs button').forEach(b => b.addEventListener('click', () => go(b.dataset.tab)));
 addEventListener('storage', e => { if (e.key === KEY) { try { state = readState(); if (!sheet.open) render(); } catch {} } });
 document.addEventListener('touchstart', () => {}, { passive: true });
@@ -659,4 +717,5 @@ if ('serviceWorker' in navigator && location.protocol === 'https:') {
   }).catch(() => {});
 }
 render();
+try { if (localStorage.getItem('french-app-voice-loading')) { loadingMark(false); voiceFallback('В прошлый раз голосовой ввод закрыл приложение: телефону, видимо, не хватило памяти.'); } } catch {}
 if (storageBroken) toast('Не удалось прочитать сохранённые слова. Новые слова сейчас не сохранятся.');
