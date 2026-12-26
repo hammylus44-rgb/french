@@ -9,9 +9,12 @@ const fresh = () => ({ v: 1, words: [], topics: [], renamed: {}, front: 'fr', sa
 let state = fresh(), storageBroken = false;
 function readState() {
   const raw = localStorage.getItem(KEY);
-  return raw ? { ...fresh(), ...JSON.parse(raw) } : fresh();
+  const s = raw ? { ...fresh(), ...JSON.parse(raw) } : fresh();
+  s.words.forEach(cleanWord); // слова, сохранённые до исправления, могли содержать коды вроде &#xA0;
+  return s;
 }
 try { state = readState(); } catch { storageBroken = true; }
+if (!storageBroken && state.words.length) try { localStorage.setItem(KEY, JSON.stringify(state)); } catch {}
 
 // Возвращает false, если телефон не дал сохранить. Тогда прежнее состояние восстанавливается.
 function change(fn) {
@@ -485,6 +488,7 @@ async function restore(file) {
     for (const w of d.words) {
       if (!str(w?.fr) || !str(w.ru) || !w.fr.trim() || !w.ru.trim()) continue;
       if (s.words.some(x => x.id === w.id || (noArticle(x.fr) === noArticle(w.fr) && norm(x.ru) === norm(w.ru)))) continue;
+      cleanWord(w);
       s.words.push({ id: str(w.id) ? w.id : newId(), fr: w.fr, ru: w.ru, cfr: str(w.cfr) ? w.cfr : '', cru: str(w.cru) ? w.cru : '', topic: str(w.topic) ? w.topic : 'other', t: +w.t || Date.now() });
       added++;
     }
@@ -548,6 +552,15 @@ document.querySelectorAll('#tabs button').forEach(b => b.addEventListener('click
 addEventListener('storage', e => { if (e.key === KEY) { try { state = readState(); if (!sheet.open) render(); } catch {} } });
 document.addEventListener('touchstart', () => {}, { passive: true });
 if ('speechSynthesis' in window) speechSynthesis.getVoices();
-if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+if ('serviceWorker' in navigator && location.protocol === 'https:') {
+  const had = !!navigator.serviceWorker.controller;
+  // Новая версия включается сама, если в этот момент ничего не вводят и не проходят
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (had && !sheet.open && !tr.text && !train.game && !lines.on && place.page !== 'review') location.reload();
+  });
+  navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(reg => {
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) reg.update().catch(() => {}); });
+  }).catch(() => {});
+}
 render();
 if (storageBroken) toast('Не удалось прочитать сохранённые слова. Новые слова сейчас не сохранятся.');

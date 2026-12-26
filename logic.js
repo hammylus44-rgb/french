@@ -74,8 +74,22 @@ function wrongAnswers(word, all, lang) {
 // ---------- перевод ----------
 class AppError extends Error {}
 const bytes = s => new TextEncoder().encode(s).length;
-const unescapeText = s => s.replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(+n))
-  .replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&').trim();
+// Сервисы иногда присылают коды вместо знаков (&#xA0; &#39; &amp;), иногда закодированные дважды, и служебные теги.
+const NAMED = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', laquo: '«', raquo: '»', rsquo: '’', lsquo: '‘', ldquo: '“', rdquo: '”', hellip: '…', ndash: '–', mdash: '—', shy: '',
+  eacute: 'é', egrave: 'è', ecirc: 'ê', euml: 'ë', agrave: 'à', acirc: 'â', ccedil: 'ç', icirc: 'î', iuml: 'ï', ocirc: 'ô', ugrave: 'ù', ucirc: 'û', oelig: 'œ', Eacute: 'É', Egrave: 'È', Agrave: 'À', Ccedil: 'Ç' };
+function unescapeText(s) {
+  const code = (all, n) => n > 0 && n <= 0x10ffff && !(n >= 0xd800 && n <= 0xdfff) ? String.fromCodePoint(n) : all;
+  for (let k = 0, before = null; k < 3 && s !== before; k++) {
+    before = s;
+    s = s.replace(/&#x([0-9a-f]+);?/gi, (a, n) => code(a, parseInt(n, 16))).replace(/&#(\d+);?/g, (a, n) => code(a, +n))
+      .replace(/&([a-z]+);/gi, (a, n) => Object.hasOwn(NAMED, n) ? NAMED[n] : a);
+  }
+  return s.replace(/<\/?[a-z][^<>]*>/gi, '').replace(/[\u200b-\u200d\ufeff\u00ad]/g, '').replace(/[\u00a0\t ]+/g, ' ').trim();
+}
+const cleanWord = w => {
+  for (const k of ['fr', 'ru', 'cfr', 'cru']) if (typeof w[k] === 'string') w[k] = unescapeText(w[k]) || w[k];
+  return w;
+};
 
 async function getJSON(url, opts = {}) {
   const c = new AbortController(), timer = setTimeout(() => c.abort(), 15000);
@@ -119,7 +133,7 @@ async function myMemory(text, from, to, email) {
   if (status !== 200 || +body?.responseStatus !== 200 || !main)
     throw new AppError('Не получилось перевести. Попробуйте ещё раз чуть позже.');
   const ms = Array.isArray(body.matches) ? body.matches.filter(m => m && typeof m.translation === 'string' && m.translation.trim()) : [];
-  const exact = ms.filter(m => norm(String(m.segment || '')) === norm(text));
+  const exact = ms.filter(m => norm(unescapeText(String(m.segment || ''))) === norm(text));
   const machine = ms.find(m => /^MT/i.test(m['created-by'] || ''));
   // Сервис иногда подставляет перевод похожего, но другого предложения. Берём его, только если текст совпал.
   const word = tokens(text).length <= 2;
@@ -154,7 +168,7 @@ async function googleScript(text, from, to, url) {
   // text/plain, чтобы браузер отправил запрос без предварительной проверки, на которую Google не отвечает
   const { status, body } = await getJSON(url, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ text, from, to }) });
   if (status !== 200 || typeof body?.text !== 'string' || !body.text.trim()) throw new AppError('Google Переводчик не ответил.');
-  return [body.text.trim()];
+  return [unescapeText(body.text)];
 }
 
 const matchCase = (s, src) => /^[a-zà-ÿœæа-яё]/.test(src) && tokens(src).length <= 2
@@ -187,7 +201,7 @@ async function findExample(fr) {
   for (const s of body.data) {
     const tr = (s.translations || []).flat().filter(t => t?.lang === 'rus');
     const ru = tr.find(t => t.is_direct) || tr[0];
-    if (s.text && ru?.text) return { fr: s.text, ru: ru.text };
+    if (s.text && ru?.text) return { fr: unescapeText(s.text), ru: unescapeText(ru.text) };
   }
   return null;
 }
@@ -234,7 +248,7 @@ async function searchSentences(q) {
   return body.data.map(s => {
     const tr = (s.translations || []).flat().filter(t => t?.lang === 'rus');
     return { fr: s.text, ru: (tr.find(t => t.is_direct) || tr[0])?.text };
-  }).filter(s => s.fr && s.ru);
+  }).filter(s => s.fr && s.ru).map(cleanWord);
 }
 
 // Сначала ищем предложения сразу с двумя словами из списка, потом добираем с одним.
