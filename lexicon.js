@@ -18,6 +18,7 @@ const frCode = w => lexFr.get(w) ?? lexFr.get(w.replace(/œ/g, 'oe')); // в с�
 const SUBJECT = /^(?:(?:je|tu|il|elle|on|nous|vous|ils|elles|ça|ca|c'est|ce sont|est-ce|qu'est-ce) |j'|c'|ça$)/;
 const SMALL = new Set('le la les un une des du de d l à au aux en et ou se s me m te t ne n pas y dans sur pour par avec sans être avoir faire в на с и к от до по из за для о об не быть у'.split(' '));
 
+const RU_WEIGHT = 2;
 // Темы слов одной стороны: средняя уверенность по значимым словам
 function topicWeights(text, code3) {
   const list = norm(text).split(/[^a-zà-ÿœæа-яё-]+/i).filter(Boolean), main = list.filter(w => !SMALL.has(w));
@@ -36,12 +37,14 @@ function topicWeights(text, code3) {
 // Возвращает { id, sure, near }: лучшую тему, уверенность и ближайшие варианты. allowed — темы, которые сейчас есть.
 function guessTopic(fr, ru, allowed) {
   const ok = id => allowed.includes(id), done = id => ({ id, sure: true, near: [id] });
-  const known = byFr.get(noArticle(fr)) || [], exact = known.find(e => norm(e.ru) === norm(ru)) || known[0];
+  // Одно французское слово бывает и мясом, и плотью, поэтому тему определяет прежде всего перевод
+  const known = byFr.get(noArticle(fr)) || [], same = norm(ru);
+  const exact = known.find(e => norm(e.ru) === same) || (same ? known.find(e => sameMeaning(e.ru, ru)) || byRu.get(same)?.[0] : known[0]);
   if (exact && ok(exact.topic)) return done(exact.topic);
   const text = norm(fr);
   if (ok('phrases') && (SUBJECT.test(text) || /[?!]\s*$/.test(fr) || tokens(fr).length >= 5)) return done('phrases');
   const a = topicWeights(fr, frCode), b = topicWeights(ru, w => lexRu.get(w)), sum = {};
-  for (const m of [a, b]) for (const id in m) if (ok(id)) sum[id] = (sum[id] || 0) + m[id];
+  for (const [m, k] of [[a, 1], [b, RU_WEIGHT]]) for (const id in m) if (ok(id)) sum[id] = (sum[id] || 0) + m[id] * k;
   const best = Object.entries(sum).sort((x, y) => y[1] - x[1]).slice(0, 3);
   if (!best.length) {
     const id = guessByList(fr, ru);

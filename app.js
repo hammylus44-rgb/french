@@ -62,12 +62,20 @@ function topicByName(s, title) {
 }
 // Тему слова выбрал человек? У старых слов отметки нет, поэтому сравниваем с прежним способом.
 const byHand = w => w.hand ?? guessByList(w.fr, w.ru) !== w.topic;
-// Раскладывает по темам слова, оставшиеся без темы
+// Раскладывает по темам слова, оставшиеся без темы. После улучшения подбора (SORT_VERSION) один раз
+// уточняет и темы, которые приложение назначило само. Выбранные вручную не трогает.
+const SORT_VERSION = 2;
 function sortLoose() {
-  const moves = state.words.filter(w => topicOf(w.topic) === NO_TOPIC).map(w => [w.id, guess(w.fr, w.ru).id]).filter(m => m[1]);
-  if (!moves.length) return;
+  const again = state.sorted !== SORT_VERSION, moves = [];
+  for (const w of state.words) {
+    const loose = topicOf(w.topic) === NO_TOPIC;
+    if (!loose && (!again || byHand(w))) continue;
+    const g = guess(w.fr, w.ru);
+    if (g.id && g.id !== w.topic && (loose || g.sure)) moves.push([w.id, g.id]);
+  }
+  if (!moves.length && !again) return;
   const to = new Map(moves);
-  if (change(s => s.words.forEach(w => { if (to.has(w.id)) { w.topic = to.get(w.id); w.hand = false; } }))) {
+  if (change(s => { s.sorted = SORT_VERSION; s.words.forEach(w => { if (to.has(w.id)) { w.topic = to.get(w.id); w.hand = false; } }); }) && moves.length) {
     if (!sheet.open && place.page !== 'review') render();
     toast(`Разложено по темам: ${nWords(moves.length)}`);
   }
@@ -369,25 +377,38 @@ function editWord(w) {
   topic.addEventListener('change', () => { touched = chosen = true; nameL.hidden = topic.value !== '+'; if (!nameL.hidden) name.focus(); });
   const find = h('button', { class: 'btn soft', type: 'button', onclick: async () => {
     if (!fr.value.trim()) return fr.focus();
+    if (!ru.value.trim()) return ru.focus();
     find.disabled = true; find.textContent = 'Ищу…';
-    let ex = null, msg = 'Готового примера не нашлось. Можно вписать свой.';
-    try { ex = await findExample(fr.value); } catch (e) { if (e instanceof AppError) msg = navigator.onLine === false ? 'Нет интернета.' : 'Примеры сейчас недоступны. Можно вписать свой.'; }
-    find.disabled = false; find.textContent = 'Подобрать пример';
-    if (ex) { cfr.value = ex.fr; cru.value = ex.ru; } else toast(msg);
-  } }, 'Подобрать пример');
+    let ex = null, msg = 'Примера с таким значением не нашлось. Можно вписать свой.';
+    try {
+      const key = fr.value + '|' + ru.value;
+      if (shown.key !== key) Object.assign(shown, { key, list: await findExamples(fr.value, ru.value), i: -1 });
+      const n = shown.list.length;
+      if (n > 1 && shown.list[(shown.i + 1) % n].fr === cfr.value) shown.i++;
+      if (n) ex = shown.list[shown.i = (shown.i + 1) % n];
+      if (n === 1 && ex.fr === cfr.value) msg = 'Других примеров с таким значением нет.', ex = null;
+    } catch (e) { if (e instanceof AppError) msg = navigator.onLine === false ? 'Нет интернета.' : 'Примеры сейчас недоступны. Можно вписать свой.'; }
+    find.disabled = false; find.textContent = 'Другой пример';
+    if (ex) { autoExample = cfr.value = ex.fr; cru.value = ex.ru; } else toast(msg);
+  } }, w.cfr ? 'Другой пример' : 'Подобрать пример');
+  const shown = { key: '', list: [], i: -1 };
   // Пример подбирается сам. То, что вписано руками, не трогаем.
-  let savedId = '', autoExample = '';
-  const loadExample = asked => {
-    if (tokens(asked).length > 3) return;
-    const run = sheetRun;
-    findExample(asked).then(ex => {
+  let savedId = '', autoExample = old && old.ex === 'auto' ? old.cfr : '';
+  const dropExample = () => { if (autoExample && cfr.value === autoExample) cfr.value = cru.value = ''; autoExample = ''; };
+  const loadExample = () => {
+    const asked = fr.value, meaning = ru.value, run = sheetRun;
+    if (!asked.trim() || !meaning.trim() || tokens(asked).length > 3) return;
+    findExample(asked, meaning).then(ex => {
       if (!ex) return;
-      if (run === sheetRun) { if (!cfr.value && !cru.value && noArticle(fr.value) === noArticle(asked)) { cfr.value = autoExample = ex.fr; cru.value = ex.ru; } }
-      else if (savedId) change(s => { const x = s.words.find(x => x.id === savedId); if (x && !x.cfr && noArticle(x.fr) === noArticle(asked)) { x.cfr = ex.fr; x.cru = ex.ru; } });
+      if (run === sheetRun) { if (!cfr.value && !cru.value && fr.value === asked && ru.value === meaning) { cfr.value = autoExample = ex.fr; cru.value = ex.ru; } }
+      else if (savedId) quietly(s => { const x = s.words.find(x => x.id === savedId); if (x && !x.cfr && noArticle(x.fr) === noArticle(asked) && norm(x.ru) === norm(meaning)) { x.cfr = ex.fr; x.cru = ex.ru; x.ex = 'auto'; } });
     }).catch(() => {});
   };
+  // Перевод поменяли: прежний подобранный пример может быть про другое значение
+  ru.addEventListener('change', () => { if (!cfr.value || cfr.value === autoExample) { dropExample(); loadExample(); } });
   const save = () => {
     const data = { fr: fr.value.trim(), ru: ru.value.trim(), cfr: cfr.value.trim(), cru: cru.value.trim() };
+    data.ex = !data.cfr ? '' : data.cfr === autoExample ? 'auto' : 'own';
     if (!data.fr) return fr.focus();
     if (!data.ru) return ru.focus();
     const title = name.value.trim();
@@ -414,7 +435,7 @@ function editWord(w) {
     old && h('button', { class: 'btn danger', type: 'button', onclick: () => removeWord(old) }, 'Удалить слово'));
   const quick = !old && !w.fr && !w.ru;
   openSheet(sheetTop(old ? 'Изменить слово' : 'Новое слово'), quick && quickEntry(), form);
-  if (!old && w.fr && !w.cfr) loadExample(w.fr);
+  if (!old && w.fr && !w.cfr) loadExample();
 
   // Одно поле для нового слова: язык определяется сам, перевод, тема и пример подставляются ниже.
   function quickEntry() {
@@ -426,9 +447,7 @@ function editWord(w) {
       const ruTyped = isCyr(text);
       fr.value = ruTyped ? answer : lookup(text, 'fr')[0]?.fr || text;
       ru.value = ruTyped ? text : answer;
-      if (autoExample && cfr.value === autoExample) cfr.value = cru.value = '';
-      autoExample = '';
-      auto();
+      dropExample(); auto();
       form.hidden = false; manual.hidden = true; add.disabled = false;
     };
     const run = async () => {
@@ -446,9 +465,9 @@ function editWord(w) {
       if (error) { last = ''; status.textContent = error + ' Перевод можно вписать самостоятельно.'; return; }
       status.textContent = from === 'ru' ? 'С русского на французский' : 'С французского на русский';
       const target = from === 'ru' ? fr : ru;
-      const pick = v => { target.value = v; auto(); if (from === 'ru') { if (autoExample && cfr.value === autoExample) cfr.value = cru.value = ''; autoExample = ''; loadExample(v); } };
+      const pick = v => { target.value = v; auto(); dropExample(); loadExample(); };
       variants.replaceChildren(...(list.length > 1 ? list.map(v => h('button', { type: 'button', onclick: () => pick(v) }, v)) : []));
-      loadExample(fr.value);
+      loadExample();
     };
     const input = h('input', { class: 'field', autocapitalize: 'off', autocomplete: 'off', maxLength: 250, enterKeyHint: 'done', placeholder: 'Например, pomme или яблоко',
       oninput: () => { clearTimeout(timer); turn++; last = ''; add.disabled = !form.hidden; variants.replaceChildren(); if (input.value.trim().length > 1) timer = setTimeout(run, 900); else add.disabled = false; },
@@ -526,7 +545,7 @@ function reviewMessage(items) {
         const fr = r.fr.value.trim(), ru = r.ru.value.trim();
         if (s.words.some(w => noArticle(w.fr) === noArticle(fr) && norm(w.ru) === norm(ru))) { same++; continue; }
         const w = { id: newId(), fr, ru, cfr: '', cru: '', topic: r.topic.value, hand: r.chosen, t: Date.now() };
-        s.words.push(w); fresh.push([w.id, fr]); s.unsaved++;
+        s.words.push(w); fresh.push(w.id); s.unsaved++;
       }
     }, '')) return;
     navigator.storage?.persist?.().catch(() => {});
@@ -541,12 +560,34 @@ function reviewMessage(items) {
 }
 // Примеры к новым словам подбираются после сохранения
 async function examplesFor(list) {
-  for (const [id, fr] of list) {
-    if (tokens(fr).length > 3) continue;
+  for (const id of list) {
+    const w = state.words.find(w => w.id === id);
+    if (!w || w.cfr || tokens(w.fr).length > 3) continue;
     let ex = null;
-    try { ex = await findExample(fr); } catch { return; }
-    if (ex && state.words.some(w => w.id === id && !w.cfr)) quietly(s => { const w = s.words.find(w => w.id === id); w.cfr = ex.fr; w.cru = ex.ru; });
+    try { ex = await findExample(w.fr, w.ru, true); } catch { return; }
+    if (ex) quietly(s => { const x = s.words.find(x => x.id === id); if (x && !x.cfr && x.ru === w.ru) { x.cfr = ex.fr; x.cru = ex.ru; x.ex = 'auto'; } });
   }
+}
+// Раньше примеры подбирались без проверки смысла. Проверяем их один раз: неподходящие заменяем или убираем,
+// вписанные вручную (их нет в коллекции) не трогаем.
+let checking = false;
+async function checkOldExamples() {
+  if (checking || navigator.onLine === false) return;
+  checking = true;
+  let fixed = 0;
+  try {
+    for (const { id } of state.words.filter(w => w.cfr && !w.ex)) {
+      const w = state.words.find(w => w.id === id);
+      if (!w || !w.cfr || w.ex) continue;
+      const mark = part => quietly(s => { const x = s.words.find(x => x.id === id); if (x && x.cfr === w.cfr && x.cru === w.cru && x.ru === w.ru) Object.assign(x, part); });
+      if (sameMeaning(w.ru, w.cru)) { mark({ ex: 'auto' }); continue; }
+      if (!await fromCollection(w.cfr)) { mark({ ex: 'own' }); continue; }
+      const ex = tokens(w.fr).length > 3 ? null : await findExample(w.fr, w.ru, true);
+      if (mark(ex ? { cfr: ex.fr, cru: ex.ru, ex: 'auto' } : { cfr: '', cru: '', ex: '' })) fixed++;
+    }
+  } catch {} // нет связи: продолжим при следующем запуске
+  checking = false;
+  if (fixed && !sheet.open && tab !== 'translate' && !train.game && place.page !== 'review') render();
 }
 
 // ---------- слово и его контекст ----------
@@ -567,7 +608,7 @@ function viewWord(w) {
     h('div', { class: 'stack' },
       h('div', { class: 'row' }, h('h1', { lang: 'fr', style: 'flex:1' }, w.fr), soundBtn(w.fr)), h('p', { style: 'font-size:20px' }, w.ru),
       h('div', { class: 'box stack', style: 'background:var(--bg);margin:6px 0' }, h('p', { class: 'mute' }, 'В контексте'),
-        w.cfr ? h('div', { class: 'row' }, h('p', { lang: 'fr', style: 'flex:1;font-size:20px' }, marked(w.cfr, w.fr)), soundBtn(w.cfr)) : h('p', {}, 'Примера пока нет. Нажмите «Изменить», чтобы подобрать его или вписать свой.'),
+        w.cfr ? h('div', { class: 'row' }, h('p', { lang: 'fr', style: 'flex:1;font-size:20px' }, marked(w.cfr, w.fr)), soundBtn(w.cfr)) : h('p', {}, 'Примера с таким значением нет. Нажмите «Изменить», чтобы вписать свой.'),
         w.cru && h('p', {}, w.cru)),
       h('button', { class: 'btn soft', onclick: () => editWord({ ...w }) }, 'Изменить'),
       state.words.some(x => x.id === w.id) && h('button', { class: 'btn danger', onclick: () => removeWord(w) }, 'Удалить слово')));
@@ -645,7 +686,7 @@ function drawLines() {
     s.open ? h('p', {}, s.ru) : h('button', { class: 'btn soft', onclick: () => { s.open = true; render(); } }, 'Показать перевод'),
     h('div', { class: 'variants' }, s.used.map(([w]) => h('button', { style: 'background:var(--green);color:var(--on-green)', lang: 'fr', onclick: () => viewWord(state.words.find(x => x.id === w.id) || w) }, w.fr))));
   show(h('div', { class: 'top' }, iconBtn('back', 'К тренировкам', () => { lines.on = false; lines.run++; lines.busy = false; render(true); }), h('h2', { style: 'flex:1' }, 'Предложения с моими словами')),
-    lines.busy && h('div', { class: 'box', role: 'status' }, 'Подбираю предложения…'),
+    lines.busy && h('div', { class: 'box', role: 'status' }, 'Подбираю предложения. Это может занять до 15 секунд.'),
     !lines.busy && lines.error && h('div', { class: 'box', role: 'status' }, lines.error),
     ...(lines.busy ? [] : lines.items.map(card)),
     h('button', { class: 'btn', disabled: lines.busy, onclick: moreSentences }, 'Другие предложения'));
@@ -851,13 +892,13 @@ async function restore(file) {
       if (!str(w?.fr) || !str(w.ru) || !w.fr.trim() || !w.ru.trim()) continue;
       if (s.words.some(x => x.id === w.id || (noArticle(x.fr) === noArticle(w.fr) && norm(x.ru) === norm(w.ru)))) continue;
       cleanWord(w);
-      s.words.push({ id: str(w.id) ? w.id : newId(), fr: w.fr, ru: w.ru, cfr: str(w.cfr) ? w.cfr : '', cru: str(w.cru) ? w.cru : '', topic: str(w.topic) ? w.topic : 'other', ...(typeof w.hand === 'boolean' && { hand: w.hand }), t: +w.t || Date.now() });
+      s.words.push({ id: str(w.id) ? w.id : newId(), fr: w.fr, ru: w.ru, cfr: str(w.cfr) ? w.cfr : '', cru: str(w.cru) ? w.cru : '', topic: str(w.topic) ? w.topic : 'other', ...(typeof w.hand === 'boolean' && { hand: w.hand }), ...(['auto', 'own'].includes(w.ex) && { ex: w.ex }), t: +w.t || Date.now() });
       added++;
     }
     // Удалённая тема остаётся удалённой, только если в ней нет слов
     s.hidden = TOPICS.map(t => t.id).filter(id => (s.hidden.includes(id) || (Array.isArray(d.hidden) && d.hidden.includes(id))) && !s.words.some(w => w.topic === id));
   });
-  if (ok) { sheet.close(); render(); toast(added ? `Добавлено из копии: ${nWords(added)}` : 'Все слова из копии уже есть.'); lexiconReady.then(sortLoose, () => {}); }
+  if (ok) { sheet.close(); render(); toast(added ? `Добавлено из копии: ${nWords(added)}` : 'Все слова из копии уже есть.'); lexiconReady.then(sortLoose, () => {}); checkOldExamples(); }
 }
 function openSettings() {
   const file = h('input', { type: 'file', accept: '.json,application/json', hidden: true, onchange: () => file.files[0] && restore(file.files[0]) });
@@ -928,5 +969,6 @@ if ('serviceWorker' in navigator && location.protocol === 'https:') {
 }
 render();
 lexiconReady.then(sortLoose, () => {});
+checkOldExamples();
 try { if (localStorage.getItem('french-app-voice-loading')) { loadingMark(false); voiceFallback('В прошлый раз голосовой ввод закрыл приложение: телефону, видимо, не хватило памяти.'); } } catch {}
 if (storageBroken) toast('Не удалось прочитать сохранённые слова. Новые слова сейчас не сохранятся.');

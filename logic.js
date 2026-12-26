@@ -192,19 +192,107 @@ async function translate(text, from, { scriptUrl = '', email = '' } = {}) {
     .filter(s => { const k = to === 'fr' ? noArticle(s) : norm(s); return !seen.has(k) && seen.add(k); }).slice(0, 5);
 }
 
-// Живой пример с русским переводом из открытой коллекции Tatoeba (CC BY 2.0 FR).
-async function findExample(fr) {
-  const q = noArticle(fr).replace(/[^a-zà-ÿœæ' -]/gi, ' ').trim();
-  if (!q) return null;
-  const p = new URLSearchParams({ lang: 'fra', q: `"${q}"`, 'trans:lang': 'rus', 'showtrans:lang': 'rus', sort: 'relevance', word_count: '3-14', limit: '10' });
-  const { status, body } = await getJSON('https://api.tatoeba.org/v1/sentences?' + p);
-  if (status !== 200 || !Array.isArray(body?.data)) return null;
-  for (const s of body.data) {
-    const tr = (s.translations || []).flat().filter(t => t?.lang === 'rus');
-    const ru = tr.find(t => t.is_direct) || tr[0];
-    if (s.text && ru?.text) return { fr: unescapeText(s.text), ru: unescapeText(ru.text) };
-  }
-  return null;
+// ---------- смысл: есть ли в русском предложении перевод с карточки ----------
+// Возможные основы русского слова: без окончания существительного, прилагательного или глагола
+// и без беглой гласной, чтобы совпали «конец» и «концом». Слова сходны, если есть общая основа.
+const RU_ENDINGS = [
+  /(?:иями|ями|ами|иях|ией|иям|ием|ев|ов|ей|ой|ий|ям|ем|ам|ом|ах|ях|ию|ью|ие|ье|ия|ья|ии|а|е|и|о|у|ы|ь|ю|я)$/,
+  /(?:ее|ие|ые|ое|ими|ыми|ей|ий|ый|ой|им|ым|ом|его|ого|ему|ому|их|ых|ую|юю|ая|яя)$/,
+  /(?:а|о|ы|и)$/,
+  /(?:[аяеиыоу]?(?:ть|ла|ло|ли|л|в|вши)|[аяиеу]?(?:ю|ет|ешь|ем|ете|ют)|ит|ишь|им|ите|ят|ат|ут|у|ю|и|й|йте|ти|уй|уйте|ует|уют|ую|уешь)$/,
+];
+const RU_ODD = { друзья: 'друг', друзей: 'друг', друзьям: 'друг', друзьями: 'друг', люди: 'человек', людей: 'человек', людям: 'человек', людьми: 'человек', дети: 'ребенок', детей: 'ребенок', детям: 'ребенок', детьми: 'ребенок', ребенка: 'ребенок', шел: 'идти', шла: 'идти', шли: 'идти', идет: 'идти', иду: 'идти', идут: 'идти', лет: 'год' };
+function ruBases(word) {
+  let w = word.replace(/ё/g, 'е'); w = RU_ODD[w] || w;
+  // Глаголы сравниваем только с глаголами: «летать» и «лето» не одно и то же
+  const out = new Set([w]), self = w.replace(/(?:ся|сь)$/, '');
+  RU_ENDINGS.forEach((re, i) => {
+    const b = self.replace(re, '');
+    if (b.length < 3 && !(b.length === 2 && self.length <= 4 && i === 0)) return;
+    if (i === 3) return out.add('+' + b);
+    out.add(b);
+    const m = b.replace(/([^аеиоуыэюя])[ео]([цкнлрг])$/, '$1$2');
+    if (m.length > 1) out.add(m);
+    if (i === 1) out.add(b.replace(/нн$/, 'н'));
+  });
+  const list = [...out];
+  return /(?:ть|чь)$/.test(self) && !RU_NOUNS.test(self) ? list.filter(b => b === w || b[0] === '+') : list;
+}
+const RU_NOUNS = /(?:ость|оть)$|^(?:крова|ма|доче?|ре|но|пе|помо|тетра|па[мс]я|смер|час|се|пу|неф|ни|кис|шерс|страс|влас|гос|гвоз|скатер|тре|пле|печа|пас|плос)(?:ть|чь|щь|дь)$/;
+const RU_SMALL = new Set('быть это что как кто-то что-то кого-то чего-то кому-то чему-то кто кого чего кому чему себя свой или для при над под без про из на не ни по со во до от об'.split(' '));
+const ruWords = s => norm(s).split(/[^а-я-]+/).filter(Boolean);
+// Перевод на карточке может содержать несколько вариантов через запятую. Достаточно одного.
+function sameMeaning(cardRu, sentenceRu) {
+  const have = new Set(ruWords(sentenceRu).flatMap(ruBases)), plain = new Set(ruWords(sentenceRu));
+  return cardRu.replace(/\([^)]*\)/g, ' ').split(/[,;/]|\sили\s/).some(v => {
+    const all = ruWords(v), main = all.filter(w => w.length > 2 && !RU_SMALL.has(w));
+    if (!main.length) return all.length > 0 && all.every(w => plain.has(w));
+    return main.every(w => plain.has(w) || ruBases(w).some(b => have.has(b)));
+  });
+}
+
+// Сервис отвечает по одному запросу раз в несколько секунд, поэтому запросы идут по очереди, фоновые последними
+const line = { busy: false, now: [], later: [] };
+function inLine(job, background) {
+  return new Promise((ok, no) => {
+    line[background ? 'later' : 'now'].push(() => job().then(ok, no));
+    const next = async () => {
+      if (line.busy) return;
+      const run = line.now.shift() || line.later.shift();
+      if (!run) return;
+      line.busy = true;
+      try { await run(); } finally { line.busy = false; next(); }
+    };
+    next();
+  });
+}
+async function tatoeba(params, background) {
+  const p = new URLSearchParams({ limit: '50', ...params });
+  const { status, body } = await inLine(() => getJSON('https://api.tatoeba.org/v1/sentences?' + p), background);
+  if (status !== 200 || !Array.isArray(body?.data)) throw new AppError('Предложения сейчас недоступны. Попробуйте чуть позже.');
+  return body.data;
+}
+const translationsOf = (s, lang) => (s.translations || []).flat().filter(t => t?.lang === lang && t.text).sort((a, b) => !!b.is_direct - !!a.is_direct).map(t => unescapeText(t.text));
+
+// Чем проще предложение, тем меньше число: короткое, из частых слов, существительное с артиклем
+function hardness(text, fr) {
+  prepareSpelling();
+  const ts = tokens(text).flatMap(t => t.split('-')).filter(t => t.length > 1), word = noArticle(fr);
+  const rare = ts.filter(t => !word.includes(t) && (rank?.get(t) ?? 9999) > 4000).length;
+  const noun = noArticle(fr) !== norm(fr), withArticle = /(?:^| |')(?:le|la|les|un|une|des|du|ce|cet|cette|ces|mon|ma|mes|ton|ta|tes|son|sa|ses|notre|votre|leur|au|aux|l'|d') ?$/;
+  const at = norm(text).indexOf(word), good = !noun || at < 0 || withArticle.test(norm(text).slice(0, at));
+  return Math.abs(ts.length - 6) + rare * 3 + (good ? 0 : 2);
+}
+
+// Живые примеры из открытой коллекции Tatoeba (CC BY 2.0 FR), где слово значит то же, что на карточке.
+// Возвращает список от простых к сложным. Пустой список значит, что подходящих нет.
+async function findExamples(fr, ru, background) {
+  const word = noArticle(fr).replace(/[^a-zà-ÿœæ' -]/gi, ' ').trim(), core = word.replace(/^(?:se |s')/, '');
+  if (!core || !ru?.trim()) return [];
+  const one = tokens(core).length === 1, test = single(fr) ? formTest(fr) : t => t === core;
+  const uses = text => one ? tokens(text).flatMap(t => t.split('-')).some(test) : norm(text).includes(norm(core));
+  const found = new Map();
+  const take = (text, variants) => {
+    text = unescapeText(text);
+    if (norm(text) === norm(fr) || !uses(text)) return;
+    const good = variants.find(v => sameMeaning(ru, v));
+    if (good && !found.has(text)) found.set(text, good);
+  };
+  const french = async q => { for (const s of await tatoeba({ lang: 'fra', q: `"${q}"`, 'trans:lang': 'rus', 'showtrans:lang': 'rus', sort: 'words', word_count: '4-11' }, background)) take(s.text, translationsOf(s, 'rus')); };
+  // С русской стороны: находит редкое значение, например avocat — авокадо
+  const russian = async () => {
+    const q = ruWords(ru.split(/[,;/(]/)[0]).join(' ');
+    if (q) for (const s of await tatoeba({ lang: 'rus', q, 'trans:lang': 'fra', 'showtrans:lang': 'fra', sort: 'words', word_count: '3-10' }, background)) for (const t of translationsOf(s, 'fra')) take(t, [unescapeText(s.text)]);
+  };
+  const noun = one && noArticle(fr) !== norm(fr), steps = [() => french(core), russian, ...(noun ? [() => french(norm(fr))] : [])];
+  for (const step of steps) { await step(); if (found.size > (step === steps[0] ? 2 : 0)) break; }
+  return [...found].map(([f, r]) => ({ fr: f, ru: r })).sort((a, b) => hardness(a.fr, fr) - hardness(b.fr, fr));
+}
+const findExample = async (fr, ru, background) => (await findExamples(fr, ru, background))[0] || null;
+// Есть ли в коллекции точно такое предложение. Так отличаем подобранный пример от вписанного вручную.
+async function fromCollection(text) {
+  const q = text.replace(/[^a-zà-ÿœæ0-9' -]/gi, ' ').replace(/\s+/g, ' ').trim();
+  return !!q && (await tatoeba({ lang: 'fra', q: `"${q}"`, sort: 'words' }, true)).some(s => norm(unescapeText(s.text)) === norm(text));
 }
 
 // ---------- предложения из слов списка ----------
@@ -243,13 +331,18 @@ function usedWords(text, words) {
 }
 
 async function searchSentences(q) {
-  const p = new URLSearchParams({ lang: 'fra', q, 'trans:lang': 'rus', 'showtrans:lang': 'rus', sort: 'random', word_count: '4-14', limit: '30' });
-  const { status, body } = await getJSON('https://api.tatoeba.org/v1/sentences?' + p);
-  if (status !== 200 || !Array.isArray(body?.data)) throw new AppError('Предложения сейчас недоступны. Попробуйте чуть позже.');
-  return body.data.map(s => {
-    const tr = (s.translations || []).flat().filter(t => t?.lang === 'rus');
-    return { fr: s.text, ru: (tr.find(t => t.is_direct) || tr[0])?.text };
-  }).filter(s => s.fr && s.ru).map(cleanWord);
+  return (await tatoeba({ lang: 'fra', q, 'trans:lang': 'rus', 'showtrans:lang': 'rus', sort: 'random', word_count: '4-12' }))
+    .map(s => ({ fr: unescapeText(s.text), all: translationsOf(s, 'rus') })).filter(s => s.fr && s.all.length);
+}
+// Оставляет только те слова, которые в этом предложении значат то же, что на карточке
+function withMeaning(s, words) {
+  const used = usedWords(s.fr, words);
+  let best = { ru: '', used: [] };
+  for (const ru of s.all) {
+    const good = used.filter(([w]) => sameMeaning(w.ru, ru));
+    if (good.length > best.used.length) best = { ru, used: good };
+  }
+  return { fr: s.fr, ...best };
 }
 
 // Сначала ищем предложения сразу с двумя словами из списка, потом добираем с одним.
@@ -259,11 +352,13 @@ async function sentencesFor(words, seen, count = 5) {
   const queries = [];
   if (singles.length > 1) queries.push(`"${singles.join(' ')}"/2`);
   if (singles.length) queries.push(singles.length > 1 ? `(${singles.join(' | ')})` : singles[0]);
+  // Общий запрос даёт больше предложений с частыми словами, поэтому добираем и по отдельным словам
+  if (singles.length > 1) for (const w of singles.slice(0, 3)) queries.push(`"${w}"`);
   for (const f of phrases) queries.push(`"${f.replace(/[^a-zà-ÿœæ' -]/gi, ' ').trim()}"`);
   const out = [], combos = new Set();
   for (const q of queries) {
     if (out.length >= count) break;
-    const found = (await searchSentences(q)).map(s => ({ ...s, used: usedWords(s.fr, words) })).filter(s => s.used.length)
+    const found = (await searchSentences(q)).map(s => withMeaning(s, words)).filter(s => s.used.length)
       .sort((a, b) => b.used.length - a.used.length);
     for (const s of found) {
       const combo = s.used.map(u => u[0].id).sort().join();
