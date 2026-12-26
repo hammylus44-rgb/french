@@ -91,4 +91,4 @@ dialog::backdrop { background: rgb(46 33 71 / .45); }
 mark { background: var(--green); color: inherit; border-radius: 6px; padding: 0 3px; }
 .voice { flex: 1; min-height: 46px; display: flex; align-items: center; justify-content: center; gap: 7px; padding: 8px 10px; border-radius: 99px; background: var(--green); color: var(--on-green); font-size: 15px; font-weight: 600; }
 .voice svg { width: 20px; height: 20px; }
-.voice[aria-pressed=true] { background: var(--main); color: var(--on-main); }
+.voice.plain { background: none; color: var(--mute); }

@@ -1,5 +1,5 @@
 // Чтобы приложение открывалось без интернета. Сначала свежая версия из сети, без сети — сохранённая.
-const CACHE = 'french-app-5';
+const CACHE = 'french-app-6';
 const FILES = ['./', 'index.html', 'style.css', 'topics.js', 'logic.js', 'app.js', 'manifest.webmanifest', 'frog-180.png', 'frog-192.png', 'frog-512.png'];
 self.addEventListener('install', e => e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES.map(f => new Request(f, { cache: 'reload' })))).then(() => self.skipWaiting())));
 self.addEventListener('activate', e => e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k.startsWith('french-app-') && k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim())));

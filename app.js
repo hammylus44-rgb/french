@@ -107,62 +107,41 @@ function speak(text) {
 }
 const soundBtn = text => iconBtn('sound', 'Послушать', e => { e.stopPropagation(); speak(text); });
 
-// ---------- голосовой ввод ----------
-// На iPhone распознавание с иконки «Домой» есть не во всех версиях iOS, а иногда микрофон включается, но слова не приходят.
-// Поэтому после явного отказа или двух пустых попыток подряд кнопки прячутся до обновления iOS, и остаётся микрофон на клавиатуре.
-const Speech = window.SpeechRecognition || window.webkitSpeechRecognition;
-const KEY_VOICE = 'french-app-voice-off';
-const voice = { rec: null, lang: '', empty: 0, off: !Speech };
-try { if (localStorage.getItem(KEY_VOICE) === navigator.userAgent) voice.off = true; } catch {}
-const KEYBOARD_HINT = 'Чтобы диктовать, нажмите на поле, а затем на микрофон на клавиатуре. Язык диктовки совпадает с языком клавиатуры.';
-function stopVoice() {
-  const rec = voice.rec;
-  voice.rec = null; voice.lang = '';
-  if (rec) try { rec.abort(); } catch {}
+// ---------- диктовка ----------
+// Распознавание речи внутри веб-страницы на iPhone ненадёжно: микрофон включается, а слова не приходят (bugs.webkit.org 321436).
+// Поэтому диктуем через клавиатуру iPhone. Кнопка открывает её, а перевод запускается сам, когда текст перестал меняться.
+const dictation = { on: false, timer: 0 };
+function stopDictation() { clearTimeout(dictation.timer); dictation.on = false; }
+function startDictation() {
+  const input = $('#src');
+  if (tr.text) { input.value = ''; input.dispatchEvent(new Event('input')); }
+  tr.run++; Object.assign(tr, { list: [], source: '', error: '', busy: false });
+  dictation.on = true;
+  drawAnswer(); drawVoice();
+  input.focus(); // прямо в обработчике нажатия, иначе iPhone не откроет клавиатуру
 }
-function listen(lang, onText, onChange) {
-  if (voice.rec) { const same = voice.lang === lang; stopVoice(); onChange(); if (same) return; }
-  if ('speechSynthesis' in window) speechSynthesis.cancel();
-  const rec = new Speech();
-  let timer, text = '';
-  const end = message => {
-    if (voice.rec !== rec) return;
-    clearTimeout(timer); stopVoice(); onChange();
-    if (message) toast(message);
-  };
-  const turnOff = () => {
-    voice.off = true;
-    try { localStorage.setItem(KEY_VOICE, navigator.userAgent); } catch {}
-    end('Голосовой ввод здесь не сработал. Диктуйте через микрофон на клавиатуре.');
-  };
-  const silent = () => ++voice.empty >= 2 ? turnOff() : end('Ничего не услышал. Попробуйте ещё раз.');
-  const wait = (ms, fn) => { clearTimeout(timer); timer = setTimeout(fn, ms); };
-  rec.lang = lang === 'fr' ? 'fr-FR' : 'ru-RU';
-  rec.interimResults = true; rec.continuous = false; rec.maxAlternatives = 1;
-  rec.onresult = e => {
-    if (voice.rec !== rec) return;
-    text = [...e.results].map(x => x[0].transcript).join(' ').replace(/\s+/g, ' ').trim();
-    if (!text) return;
-    voice.empty = 0;
-    const last = e.results[e.results.length - 1].isFinal;
-    onText(text, false);
-    // Если iPhone не пришлёт «готово», считаем фразу законченной после паузы
-    if (last) { end(); onText(text, true); } else wait(2500, () => { end(); onText(text, true); });
-  };
-  rec.onerror = e => {
-    if (voice.rec !== rec) return;
-    if (e.error === 'service-not-allowed' || e.error === 'language-not-supported') turnOff();
-    else if (e.error === 'not-allowed') end('Нет доступа к микрофону. Разрешите его или диктуйте через микрофон на клавиатуре.');
-    else if (e.error === 'network') end('Для голосового ввода нужен интернет.');
-    else silent();
-  };
-  rec.onend = () => { if (voice.rec !== rec) return; if (text) { end(); onText(text, true); } else silent(); };
-  voice.rec = rec; voice.lang = lang;
-  try { rec.start(); } catch { return turnOff(); }
-  wait(12000, silent);
-  onChange();
+function dictated() {
+  clearTimeout(dictation.timer);
+  if (dictation.on && tr.text.trim().length > 1) dictation.timer = setTimeout(() => { if (tab === 'translate' && !sheet.open) runTranslate(); }, 1600);
 }
-document.addEventListener('visibilitychange', () => { if (document.hidden && voice.rec) { stopVoice(); if (tab === 'translate') drawVoice(); } });
+// Диктовка пишет «Мама.» с большой буквы и с точкой. Для коротких слов это мешает поиску перевода.
+const tidy = (text, spoken) => {
+  if (tokens(text).length > 2) return text;
+  const t = text.replace(/[.…]+$/, '');
+  return spoken && t ? t[0].toLowerCase() + t.slice(1) : t;
+};
+function dictationHelp() {
+  const step = (n, text) => h('p', {}, h('b', {}, `${n}. `), text);
+  openSheet(sheetTop('Как диктовать'), h('div', { class: 'stack' },
+    step(1, 'Нажмите «Диктовать». Откроется клавиатура.'),
+    step(2, 'Нажмите на микрофон на клавиатуре и говорите. Перевод появится сам, когда вы закончите.'),
+    step(3, 'Язык диктовки такой же, как у клавиатуры. Чтобы его сменить, нажмите на глобус.'),
+    h('b', { style: 'margin-top:8px' }, 'Нет микрофона на клавиатуре'),
+    h('p', {}, 'Откройте «Настройки» iPhone, затем «Основные», «Клавиатура» и включите диктовку.'),
+    h('b', { style: 'margin-top:8px' }, 'Нет французского языка'),
+    h('p', {}, 'Там же откройте «Клавиатуры», добавьте новую клавиатуру и выберите французский.'),
+    h('button', { class: 'btn', onclick: () => sheet.close() }, 'Понятно')));
+}
 
 // ---------- переводчик ----------
 const tr = { from: 'fr', text: '', list: [], source: '', busy: false, error: '', run: 0 };
@@ -180,12 +159,13 @@ function drawTranslate() {
       tr.text = input.value;
       const from = isCyr(tr.text) ? 'ru' : /[a-zà-ÿ]/i.test(tr.text) ? 'fr' : tr.from;
       if (from !== tr.from) { tr.from = from; a.textContent = name(from); b.textContent = name(from === 'fr' ? 'ru' : 'fr'); }
+      dictated();
     },
     onkeydown: e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); input.blur(); runTranslate(); } },
   });
   const swap = iconBtn('swap', 'Поменять языки местами', () => {
     const answer = tr.list[0];
-    stopVoice(); tr.run++; tr.from = tr.from === 'fr' ? 'ru' : 'fr';
+    stopDictation(); tr.run++; tr.from = tr.from === 'fr' ? 'ru' : 'fr';
     Object.assign(tr, { text: answer || '', list: [], source: '', error: '', busy: false });
     render();
   });
@@ -198,17 +178,10 @@ function drawTranslate() {
   drawAnswer();
 }
 function drawVoice() {
-  const box = $('#voice');
-  if (!box) return;
-  if (voice.off) return box.replaceChildren(h('p', { class: 'mute' }, KEYBOARD_HINT));
-  const put = (text, done) => {
-    if (tab !== 'translate' || !$('#src')) return;
-    $('#src').value = text; $('#src').dispatchEvent(new Event('input'));
-    if (done) runTranslate();
-  };
-  box.replaceChildren(h('div', { class: 'row' }, [['fr', 'Французский'], ['ru', 'Русский']].map(([lang, name]) => h('button', {
-    class: 'voice', type: 'button', 'aria-label': `Сказать: ${name}`, 'aria-pressed': String(voice.lang === lang), onclick: () => listen(lang, put, drawVoice),
-  }, icon('mic'), voice.lang === lang ? 'Слушаю…' : name))));
+  $('#voice')?.replaceChildren(h('div', { class: 'row' },
+    h('button', { class: 'voice', type: 'button', onclick: startDictation }, icon('mic'), 'Диктовать'),
+    h('button', { class: 'voice plain', type: 'button', onclick: dictationHelp }, 'Как это работает')),
+    dictation.on ? h('p', { class: 'mute', role: 'status', style: 'margin-top:10px' }, 'Теперь нажмите на микрофон на клавиатуре и говорите.') : '');
 }
 
 function drawAnswer() {
@@ -230,8 +203,10 @@ function drawAnswer() {
 }
 
 async function runTranslate() {
-  const text = tr.text.trim();
+  clearTimeout(dictation.timer);
+  const text = tidy(tr.text.trim(), dictation.on);
   if (!text) return $('#src')?.focus();
+  if (tr.busy && text === tr.source) return;
   const run = ++tr.run, from = tr.from;
   Object.assign(tr, { busy: true, error: '', list: [], source: text });
   drawAnswer();
@@ -241,6 +216,7 @@ async function runTranslate() {
   if (run !== tr.run) return;
   Object.assign(tr, { busy: false, list, error });
   drawAnswer();
+  if (dictation.on && list.length) $('#out').scrollIntoView({ block: 'nearest', behavior: 'smooth' });
 }
 
 async function pickWord(raw, cfr, cru) {
@@ -330,8 +306,8 @@ function editWord(w) {
   function quickEntry() {
     form.hidden = true;
     let turn = 0, timer, last = '';
-    const status = h('p', { class: 'mute', role: 'status' }, 'Перевод появится сам.');
-    const manual = h('button', { class: 'btn text', type: 'button', onclick: () => { clearTimeout(timer); turn++; reveal(input.value.trim(), ''); status.textContent = ''; } }, 'Заполнить без перевода');
+    const status = h('p', { class: 'mute', role: 'status' }, 'Перевод появится сам. Можно диктовать: микрофон есть на клавиатуре.');
+    const manual = h('button', { class: 'btn text', type: 'button', onclick: () => { clearTimeout(timer); turn++; reveal(tidy(input.value.trim()), ''); status.textContent = ''; } }, 'Заполнить без перевода');
     const reveal = (text, answer) => {
       const ruTyped = isCyr(text);
       fr.value = ruTyped ? answer : lookup(text, 'fr')[0]?.fr || text;
@@ -343,7 +319,7 @@ function editWord(w) {
     };
     const run = async () => {
       clearTimeout(timer);
-      const text = input.value.trim();
+      const text = tidy(input.value.trim());
       if (text.length < 2 || text === last) return;
       last = text;
       const mine = ++turn, sheetNow = sheetRun, from = isCyr(text) ? 'ru' : 'fr';
@@ -667,7 +643,7 @@ function render(top) {
   document.querySelectorAll('#tabs button').forEach(b => b.dataset.tab === tab ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'));
   if (top) scrollTo(0, 0);
 }
-function go(t) { stopVoice(); if (t === 'cards') place = { page: 'topics' }; tab = t; render(true); }
+function go(t) { stopDictation(); if (t === 'cards') place = { page: 'topics' }; tab = t; render(true); }
 document.querySelectorAll('#tabs button').forEach(b => b.addEventListener('click', () => go(b.dataset.tab)));
 addEventListener('storage', e => { if (e.key === KEY) { try { state = readState(); if (!sheet.open) render(); } catch {} } });
 document.addEventListener('touchstart', () => {}, { passive: true });
