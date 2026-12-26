@@ -95,3 +95,5 @@ mark { background: var(--green); color: inherit; border-radius: 6px; padding: 0 
 .voice { flex: 1; min-height: 46px; display: flex; align-items: center; justify-content: center; gap: 7px; padding: 8px 10px; border-radius: 99px; background: var(--green); color: var(--on-green); font-size: 15px; font-weight: 600; }
 .voice svg { width: 20px; height: 20px; }
 .voice[aria-pressed=true] { background: var(--main); color: var(--on-main); opacity: 1; }
+.found { display: grid; gap: 8px; padding: 14px; border-radius: 18px; background: var(--bg); }
+.found input[type=checkbox] { width: 26px; height: 26px; flex: none; accent-color: var(--main); }

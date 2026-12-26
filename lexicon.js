@@ -13,17 +13,18 @@ const lexiconReady = Promise.all([['words-fr.txt', lexFr], ['words-ru.txt', lexR
   }
 }));
 lexiconReady.catch(() => {});
+const frCode = w => lexFr.get(w) ?? lexFr.get(w.replace(/œ/g, 'oe')); // в словаре пишется oe
 
 const SUBJECT = /^(?:(?:je|tu|il|elle|on|nous|vous|ils|elles|ça|ca|c'est|ce sont|est-ce|qu'est-ce) |j'|c'|ça$)/;
 const SMALL = new Set('le la les un une des du de d l à au aux en et ou se s me m te t ne n pas y dans sur pour par avec sans être avoir faire в на с и к от до по из за для о об не быть у'.split(' '));
 
 // Темы слов одной стороны: средняя уверенность по значимым словам
-function topicWeights(text, map) {
+function topicWeights(text, code3) {
   const list = norm(text).split(/[^a-zà-ÿœæа-яё-]+/i).filter(Boolean), main = list.filter(w => !SMALL.has(w));
   const sum = {};
   let n = 0;
   for (const w of main.length ? main : list) {
-    const code = /^([a-t]{3})(\d{3})/.exec(map.get(w) || '');
+    const code = /^([a-t]{3})(\d{3})/.exec(code3(w) || '');
     if (!code) continue;
     n++;
     for (let i = 0; i < 3; i++) { const id = LEX_TOPICS[code[1].charCodeAt(i) - 97]; sum[id] = (sum[id] || 0) + (+code[2][i] + 0.5) / 10; }
@@ -39,7 +40,7 @@ function guessTopic(fr, ru, allowed) {
   if (exact && ok(exact.topic)) return done(exact.topic);
   const text = norm(fr);
   if (ok('phrases') && (SUBJECT.test(text) || /[?!]\s*$/.test(fr) || tokens(fr).length >= 5)) return done('phrases');
-  const a = topicWeights(fr, lexFr), b = topicWeights(ru, lexRu), sum = {};
+  const a = topicWeights(fr, frCode), b = topicWeights(ru, w => lexRu.get(w)), sum = {};
   for (const m of [a, b]) for (const id in m) if (ok(id)) sum[id] = (sum[id] || 0) + m[id];
   const best = Object.entries(sum).sort((x, y) => y[1] - x[1]).slice(0, 3);
   if (!best.length) {
