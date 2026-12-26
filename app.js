@@ -208,7 +208,17 @@ function editWord(w) {
     find.disabled = false; find.textContent = 'Подобрать пример';
     if (ex) { cfr.value = ex.fr; cru.value = ex.ru; } else toast(msg);
   } }, 'Подобрать пример');
-  let savedId = '';
+  // Пример подбирается сам. То, что вписано руками, не трогаем.
+  let savedId = '', autoExample = '';
+  const loadExample = asked => {
+    if (tokens(asked).length > 3) return;
+    const run = sheetRun;
+    findExample(asked).then(ex => {
+      if (!ex) return;
+      if (run === sheetRun) { if (!cfr.value && !cru.value && noArticle(fr.value) === noArticle(asked)) { cfr.value = autoExample = ex.fr; cru.value = ex.ru; } }
+      else if (savedId) change(s => { const x = s.words.find(x => x.id === savedId); if (x && !x.cfr && noArticle(x.fr) === noArticle(asked)) { x.cfr = ex.fr; x.cru = ex.ru; } });
+    }).catch(() => {});
+  };
   const save = () => {
     const data = { fr: fr.value.trim(), ru: ru.value.trim(), cfr: cfr.value.trim(), cru: cru.value.trim() };
     if (!data.fr) return fr.focus();
@@ -234,19 +244,56 @@ function editWord(w) {
     sheet.close(); toast(`${old ? 'Сохранено' : 'Добавлено'} в тему «${topicOf(w.topic).name}»`);
     if (tab !== 'translate') render();
   };
-  openSheet(sheetTop(old ? 'Изменить слово' : 'Новое слово'), h('div', { class: 'stack' }, frL, ruL, h('label', {}, 'Тема', topic), nameL, cfrL, cruL, find,
-    h('button', { class: 'btn', type: 'button', onclick: save }, old ? 'Сохранить' : 'Добавить'),
+  const add = h('button', { class: 'btn', type: 'button', onclick: save }, old ? 'Сохранить' : 'Добавить');
+  const variants = h('div', { class: 'variants' });
+  const form = h('div', { class: 'stack' }, frL, ruL, variants, h('label', {}, 'Тема', topic), nameL, cfrL, cruL, find, add,
     old && h('button', { class: 'btn danger', type: 'button', onclick: () => ask('Удалить слово?', `«${old.fr}» исчезнет из карточек и списка.`, 'Удалить', () => {
       if (change(s => { s.words = s.words.filter(x => x.id !== w.id); s.unsaved++; })) render();
-    }) }, 'Удалить слово')));
-  // Новому слову пример подбирается сам. Уже вписанный текст не трогаем.
-  if (!old && w.fr && !w.cfr && tokens(w.fr).length <= 3) {
-    const run = sheetRun, asked = w.fr;
-    findExample(asked).then(ex => {
-      if (!ex) return;
-      if (run === sheetRun) { if (!cfr.value && !cru.value && noArticle(fr.value) === noArticle(asked)) { cfr.value = ex.fr; cru.value = ex.ru; } }
-      else if (savedId) change(s => { const x = s.words.find(x => x.id === savedId); if (x && !x.cfr && noArticle(x.fr) === noArticle(asked)) { x.cfr = ex.fr; x.cru = ex.ru; } });
-    }).catch(() => {});
+    }) }, 'Удалить слово'));
+  const quick = !old && !w.fr && !w.ru;
+  openSheet(sheetTop(old ? 'Изменить слово' : 'Новое слово'), quick && quickEntry(), form);
+  if (!old && w.fr && !w.cfr) loadExample(w.fr);
+
+  // Одно поле для нового слова: язык определяется сам, перевод, тема и пример подставляются ниже.
+  function quickEntry() {
+    form.hidden = true;
+    let turn = 0, timer, last = '';
+    const status = h('p', { class: 'mute', role: 'status' }, 'Перевод появится сам.');
+    const manual = h('button', { class: 'btn text', type: 'button', onclick: () => { clearTimeout(timer); turn++; reveal(input.value.trim(), ''); status.textContent = ''; } }, 'Заполнить без перевода');
+    const reveal = (text, answer) => {
+      const ruTyped = isCyr(text);
+      fr.value = ruTyped ? answer : lookup(text, 'fr')[0]?.fr || text;
+      ru.value = ruTyped ? text : answer;
+      if (autoExample && cfr.value === autoExample) cfr.value = cru.value = '';
+      autoExample = '';
+      auto();
+      form.hidden = false; manual.hidden = true; add.disabled = false;
+    };
+    const run = async () => {
+      clearTimeout(timer);
+      const text = input.value.trim();
+      if (text.length < 2 || text === last) return;
+      last = text;
+      const mine = ++turn, sheetNow = sheetRun, from = isCyr(text) ? 'ru' : 'fr';
+      status.textContent = 'Перевожу…'; add.disabled = true; variants.replaceChildren();
+      let list = [], error = '';
+      try { list = await translate(text, from, service()); }
+      catch (e) { error = e instanceof AppError ? e.message : 'Не получилось перевести.'; }
+      if (mine !== turn || sheetNow !== sheetRun) return;
+      reveal(text, list[0] || '');
+      if (error) { last = ''; status.textContent = error + ' Перевод можно вписать самостоятельно.'; return; }
+      status.textContent = from === 'ru' ? 'С русского на французский' : 'С французского на русский';
+      const target = from === 'ru' ? fr : ru;
+      const pick = v => { target.value = v; auto(); if (from === 'ru') { if (autoExample && cfr.value === autoExample) cfr.value = cru.value = ''; autoExample = ''; loadExample(v); } };
+      variants.replaceChildren(...(list.length > 1 ? list.map(v => h('button', { type: 'button', onclick: () => pick(v) }, v)) : []));
+      loadExample(fr.value);
+    };
+    const input = h('input', { class: 'field', autocapitalize: 'off', autocomplete: 'off', maxLength: 250, enterKeyHint: 'done', placeholder: 'Например, pomme или яблоко',
+      oninput: () => { clearTimeout(timer); turn++; last = ''; add.disabled = !form.hidden; variants.replaceChildren(); if (input.value.trim().length > 1) timer = setTimeout(run, 900); else add.disabled = false; },
+      onchange: run,
+      onkeydown: e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); input.blur(); run(); } } });
+    setTimeout(() => { if (sheet.contains(input)) input.focus(); }, 0);
+    return h('div', { class: 'stack', style: 'margin-bottom:14px' }, h('label', {}, 'Слово или фраза на французском или русском', input), status, manual);
   }
 }
 
@@ -280,7 +327,7 @@ function drawTrain() {
   show(h('div', { class: 'top' }, h('h1', {}, 'Тренировка')),
     h('label', { style: 'margin-bottom:14px;color:var(--page-mute)' }, 'Что тренировать', pick),
     h('div', { class: 'box stack' }, h('h2', {}, 'Тест'), h('p', {}, 'Выберите верный перевод из четырёх. До 10 вопросов.'),
-      h('button', { class: 'btn', disabled: !words.length, onclick: start }, 'Начать тест'), !words.length && h('p', { class: 'mute' }, 'Сначала добавьте слова из переводчика.')),
+      h('button', { class: 'btn', disabled: !words.length, onclick: start }, 'Начать тест'), !words.length && h('p', { class: 'mute' }, 'Сначала добавьте слова.')),
     h('div', { class: 'box stack' }, h('h2', {}, 'Предложения с моими словами'), h('p', {}, 'Готовые французские предложения, где встречаются слова из вашего списка, по возможности сразу несколько.'),
       h('button', { class: 'btn', disabled: !words.length, onclick: () => { Object.assign(lines, { on: true, items: [], seen: new Set() }); moreSentences(); } }, 'Подобрать предложения')));
 }
@@ -357,12 +404,12 @@ function drawCards() {
   if (place.page === 'review') return drawReview();
   const used = allTopics().map(t => ({ ...t, n: wordsIn(t.id).length })).filter(t => t.n || state.topics.some(x => x.id === t.id));
   show(
-    h('div', { class: 'top' }, h('h1', {}, 'Карточки'), iconBtn('plus', 'Новая тема', () => nameTopic())),
+    h('div', { class: 'top' }, h('h1', {}, 'Карточки')),
+    h('div', { class: 'row', style: 'margin-bottom:14px' }, h('button', { class: 'btn', onclick: () => editWord({}) }, '+ Слово'), h('button', { class: 'btn soft', onclick: () => nameTopic() }, '+ Тема')),
     backupHint(),
     used.length
       ? h('div', { class: 'tiles' }, used.map(t => h('button', { class: 'tile', onclick: () => { place = { page: 'groups', topic: t.id }; render(true); } }, h('b', {}, t.name), h('span', { class: 'chip' }, nWords(t.n)))))
-      : h('div', { class: 'box stack' }, h('h2', {}, 'Здесь появятся ваши темы'), h('p', {}, 'Переведите слово и нажмите «Добавить в карточки». Тема подберётся сама.'),
-        h('button', { class: 'btn', onclick: () => go('translate') }, 'Открыть переводчик')));
+      : h('div', { class: 'box stack' }, h('h2', {}, 'Здесь появятся ваши темы'), h('p', {}, 'Нажмите «+ Слово» и напишите его по-французски или по-русски. Перевод и тема подберутся сами.')),);
 }
 function nameTopic(t) {
   const input = h('input', { class: 'field', value: t?.name || '', maxLength: 40 });
@@ -386,8 +433,9 @@ function drawGroups() {
   const t = topicOf(place.topic), gs = groupsOf(wordsIn(t.id));
   show(
     h('div', { class: 'top' }, iconBtn('back', 'Все темы', () => { place = { page: 'topics' }; render(true); }), h('h1', {}, t.name), iconBtn('edit', 'Изменить тему', () => nameTopic(t))),
+    h('button', { class: 'btn', style: 'margin-bottom:14px', onclick: () => editWord({ topic: t.id }) }, '+ Слово в эту тему'),
     gs.length ? h('div', { class: 'tiles' }, gs.map((g, i) => h('button', { class: 'tile group', onclick: () => startReview(t.id, i) }, h('b', {}, `Группа ${i + 1}`), h('span', { class: 'chip' }, nWords(g.length)))))
-      : h('div', { class: 'box' }, 'В этой теме пока нет слов. Выберите её, когда будете добавлять слово.'));
+      : h('div', { class: 'box' }, 'В этой теме пока нет слов.'));
 }
 function startReview(topic, group) {
   place = { page: 'review', topic, group, ids: groupsOf(wordsIn(topic))[group].map(w => w.id), i: 0 };
@@ -439,7 +487,7 @@ function drawWords() {
     list.replaceChildren(found.length
       ? h('div', { class: 'box', style: 'padding-block:4px' }, found.map(w => h('button', { class: 'word', onclick: () => viewWord(w) },
         h('b', { lang: 'fr' }, w.fr), h('span', {}, w.ru), w.cfr && h('em', { lang: 'fr' }, w.cfr), w.cru && h('em', { style: 'font-style:normal' }, w.cru), h('span', { class: 'chip' }, topicOf(w.topic).name))))
-      : h('div', { class: 'box' }, state.words.length ? 'Ничего не нашлось.' : 'Список пока пуст. Добавьте первое слово из переводчика или кнопкой с плюсом.'));
+      : h('div', { class: 'box' }, state.words.length ? 'Ничего не нашлось.' : 'Список пока пуст. Добавьте первое слово кнопкой с плюсом или из переводчика.'));
   };
   const search = h('input', { class: 'field', type: 'search', placeholder: 'Найти слово', value: filter.q, 'aria-label': 'Найти слово', oninput: () => { filter.q = search.value; fill(); } });
   const used = allTopics().filter(t => wordsIn(t.id).length);
