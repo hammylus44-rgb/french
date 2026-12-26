@@ -92,8 +92,8 @@ const cleanWord = w => {
   return w;
 };
 
-async function getJSON(url, opts = {}) {
-  const c = new AbortController(), timer = setTimeout(() => c.abort(), 15000);
+async function getJSON(url, opts = {}, wait = 15000) {
+  const c = new AbortController(), timer = setTimeout(() => c.abort(), wait);
   try {
     const r = await fetch(url, { ...opts, signal: c.signal });
     let body = null;
@@ -155,19 +155,85 @@ async function myMemory(text, from, to, email) {
   return all.filter(s => !seen.has(key(s)) && seen.add(key(s))).sort((a, b) => (votes.get(key(b)) || 0) - (votes.get(key(a)) || 0));
 }
 
-// Личный переводчик в Google-аккаунте владельца. Этот код вставляется на script.google.com.
+// Личный помощник в Google-аккаунте владельца: переводит и принимает сообщения бота из Телеграма.
+// Этот код вставляется на script.google.com. Токен бота хранится там же, в свойствах скрипта.
 const GOOGLE_SCRIPT = `function doPost(e) {
-  var d = JSON.parse(e.postData.contents), langs = { fr: 1, ru: 1 }, out = {};
-  if (langs[d.from] && langs[d.to] && d.text) {
-    out.text = LanguageApp.translate(String(d.text).slice(0, 1000), d.from, d.to);
-  }
+  var d = JSON.parse(e.postData.contents), out = {};
+  try {
+    if (d.action === 'connect') out = connect(d.token, d.code);
+    else if (d.action === 'inbox') out = inbox(d.done || []);
+    else if (d.action === 'disconnect') out = disconnect();
+    else out = translate(d);
+  } catch (err) { out = { error: 'failed' }; }
   return ContentService.createTextOutput(JSON.stringify(out)).setMimeType(ContentService.MimeType.JSON);
+}
+function translate(d) {
+  var langs = { fr: 1, ru: 1 };
+  if (!langs[d.from] || !langs[d.to] || !d.text) return {};
+  return { text: LanguageApp.translate(String(d.text).slice(0, 1000), d.from, d.to) };
+}
+
+// Бот в Телеграме
+function store() { return PropertiesService.getScriptProperties(); }
+function telegram(token, method, data) {
+  var r = UrlFetchApp.fetch('https://api.telegram.org/bot' + token + '/' + method, {
+    method: 'post', contentType: 'application/json', payload: JSON.stringify(data || {}), muteHttpExceptions: true
+  });
+  return JSON.parse(r.getContentText());
+}
+function connect(token, code) {
+  if (!/^[0-9]+:[A-Za-z0-9_-]{30,}$/.test(token) || !/^[a-z0-9]{8,}$/.test(code)) return { error: 'token' };
+  var me = telegram(token, 'getMe');
+  if (!me.ok) return { error: 'token' };
+  disconnect();
+  telegram(token, 'deleteWebhook');
+  store().setProperties({ token: token, code: code, bot: me.result.username });
+  ScriptApp.newTrigger('collect').timeBased().everyMinutes(5).create();
+  return { bot: me.result.username };
+}
+function disconnect() {
+  ScriptApp.getProjectTriggers().forEach(function (t) { if (t.getHandlerFunction() === 'collect') ScriptApp.deleteTrigger(t); });
+  store().deleteAllProperties();
+  return { ok: true };
+}
+// Забирает новые сообщения. Запускается каждые 5 минут и когда открывается приложение.
+function collect() {
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(10000)) return;
+  try {
+    var s = store(), token = s.getProperty('token');
+    if (!token) return;
+    var r = telegram(token, 'getUpdates', { offset: Number(s.getProperty('offset') || 0), timeout: 0, allowed_updates: ['message'] });
+    if (!r.ok) return;
+    r.result.forEach(function (u) {
+      var m = u.message, text = m && (m.text || m.caption || ''), owner = s.getProperty('owner');
+      if (m && m.chat.type === 'private') {
+        var from = String(m.from.id), say = function (t) { telegram(token, 'sendMessage', { chat_id: m.chat.id, text: t }); };
+        if (!owner) {
+          if (text === '/start ' + s.getProperty('code')) { s.setProperty('owner', from); say('Готово! Пересылайте сюда сообщения учителя, слова появятся в приложении.'); }
+        } else if (from === owner && text && text.charAt(0) !== '/') {
+          s.setProperty('m' + u.update_id, text.slice(0, 2900));
+          say('Принято. Откройте приложение, чтобы проверить слова.');
+        } else if (from === owner && !text) say('Здесь нет текста, поэтому добавить нечего.');
+      }
+      s.setProperty('offset', String(u.update_id + 1));
+    });
+  } finally { lock.releaseLock(); }
+}
+function inbox(done) {
+  var s = store();
+  done.forEach(function (id) { if (/^m[0-9]+$/.test(id)) s.deleteProperty(id); });
+  collect();
+  var all = s.getProperties(), ids = Object.keys(all).filter(function (k) { return /^m[0-9]+$/.test(k); });
+  ids.sort(function (a, b) { return Number(a.slice(1)) - Number(b.slice(1)); });
+  return { bot: all.bot || '', ready: !!all.owner, messages: ids.slice(0, 20).map(function (id) { return { id: id, text: all[id] }; }) };
 }
 `;
 const isScriptUrl = u => /^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(u);
+// text/plain, чтобы браузер отправил запрос без предварительной проверки, на которую Google не отвечает
+const askScript = (url, data) => getJSON(url, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(data) }, 30000);
 async function googleScript(text, from, to, url) {
-  // text/plain, чтобы браузер отправил запрос без предварительной проверки, на которую Google не отвечает
-  const { status, body } = await getJSON(url, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ text, from, to }) });
+  const { status, body } = await askScript(url, { text, from, to });
   if (status !== 200 || typeof body?.text !== 'string' || !body.text.trim()) throw new AppError('Google Переводчик не ответил.');
   return [unescapeText(body.text)];
 }

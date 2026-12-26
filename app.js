@@ -478,6 +478,89 @@ function editWord(w) {
   }
 }
 
+// ---------- бот в Телеграме ----------
+// Сообщения ждут в Google-аккаунте владельца, пока их не разберут здесь.
+const mail = { messages: [], done: [], busy: false };
+async function checkBot() {
+  const { scriptUrl, bot } = service();
+  if (!scriptUrl || !bot || mail.busy || navigator.onLine === false) return null;
+  mail.busy = true;
+  let body = null;
+  try {
+    const sent = [...mail.done];
+    body = (await askScript(scriptUrl, { action: 'inbox', done: sent })).body;
+    if (Array.isArray(body?.messages)) {
+      mail.done = mail.done.filter(id => !sent.includes(id));
+      mail.messages = body.messages.filter(m => m && typeof m.id === 'string' && typeof m.text === 'string' && !mail.done.includes(m.id));
+      if (tab === 'cards' && place.page === 'topics' && !sheet.open) render();
+    } else body = null;
+  } catch {} // нет связи: проверим при следующем открытии
+  mail.busy = false;
+  return body;
+}
+function finishMail(ids) {
+  mail.done.push(...ids); mail.messages = mail.messages.filter(m => !ids.includes(m.id));
+  checkBot();
+}
+function mailHint() {
+  if (!mail.messages.length) return null;
+  const n = mail.messages.length, ids = mail.messages.map(m => m.id);
+  return h('div', { class: 'box stack', style: 'background:var(--green);color:var(--on-green)' }, h('b', {}, `Из Телеграма: ${plural(n, 'сообщение', 'сообщения', 'сообщений')}`),
+    h('button', { class: 'btn', onclick: async () => {
+      try { await lexiconReady; } catch {}
+      // За раз показываем не больше 40 слов, остальные сообщения останутся на следующий раз
+      let items = [], taken = [];
+      for (const m of mail.messages) {
+        const next = parseMessage([...taken, m].map(x => x.text).join('\n'));
+        if (taken.length && next.length >= 40) break;
+        items = next; taken.push(m);
+      }
+      if (items.length) return reviewMessage(items, () => { finishMail(taken.map(m => m.id)); render(); });
+      ask('Французских слов нет', 'В этих сообщениях не нашлось французских слов. Убрать их?', 'Убрать', () => { finishMail(ids); render(); });
+    } }, 'Проверить слова'),
+    h('button', { class: 'btn text', style: 'color:inherit', onclick: () => ask('Убрать сообщения?', 'Слова из них не добавятся. В самом Телеграме сообщения останутся.', 'Убрать', () => { finishMail(ids); render(); }) }, 'Убрать без добавления'));
+}
+function openBot() {
+  const { scriptUrl, bot } = service();
+  const step = (n, text, ...more) => h('div', { class: 'stack', style: 'gap:8px' }, h('p', {}, h('b', {}, `${n}. `), text), ...more);
+  if (!scriptUrl) return openSheet(sheetTop('Бот в Телеграме'), h('div', { class: 'stack' },
+    h('p', {}, 'Бот работает через ваш аккаунт Google, поэтому сначала подключите Google. Это делается один раз.'), h('button', { class: 'btn', onclick: openGoogle }, 'Подключить Google')));
+  if (bot) return openSheet(sheetTop('Бот в Телеграме'), h('div', { class: 'stack' },
+    h('p', {}, `Подключён бот @${bot}. Пересылайте ему сообщения учителя, а потом откройте «Карточки».`),
+    h('button', { class: 'btn', onclick: async e => {
+      e.target.disabled = true;
+      const r = await checkBot();
+      e.target.disabled = false;
+      if (!r) return toast('Google не ответил. Попробуйте чуть позже.');
+      if (!r.ready) return toast('Бот вас ещё не узнал. Нажмите «Открыть бота», затем «Старт».');
+      if (!mail.messages.length) return toast('Новых сообщений нет.');
+      sheet.close(); go('cards');
+    } }, 'Проверить сообщения'),
+    h('a', { class: 'btn soft', style: 'text-align:center;text-decoration:none', target: '_blank', rel: 'noopener', href: `https://t.me/${bot}?start=${service().botCode}` }, 'Открыть бота'),
+    h('button', { class: 'btn danger', onclick: async () => {
+      try { if (!(await askScript(scriptUrl, { action: 'disconnect' })).body?.ok) throw 0; } catch { return toast('Google не ответил. Попробуйте чуть позже.'); }
+      if (setService({ bot: '', botCode: '' })) { mail.messages = []; sheet.close(); render(); toast('Бот отключён'); }
+    } }, 'Отключить бота')));
+  const token = h('input', { class: 'field', autocomplete: 'off', autocapitalize: 'off', spellcheck: false, placeholder: '123456789:AAE…', 'aria-label': 'Токен бота' });
+  const save = h('button', { class: 'btn', onclick: async () => {
+    const v = token.value.trim();
+    if (!/^\d+:[\w-]{30,}$/.test(v)) return toast('Токен выглядит так: цифры, двоеточие и длинный набор букв.');
+    save.disabled = true; save.textContent = 'Подключаю…';
+    const code = Array.from(crypto.getRandomValues(new Uint8Array(12)), x => (x % 36).toString(36)).join('');
+    let r = null;
+    try { r = (await askScript(scriptUrl, { action: 'connect', token: v, code })).body; } catch {}
+    save.disabled = false; save.textContent = 'Подключить бота';
+    if (r?.error === 'token') return toast('Телеграм не узнал этот токен. Скопируйте его ещё раз.');
+    if (!/^\w+$/.test(r?.bot || '')) return toast('Google не ответил. Проверьте, что вставлен последний код из настроек Google.');
+    token.value = '';
+    if (setService({ bot: r.bot, botCode: code })) { openBot(); toast('Бот подключён. Теперь откройте его и нажмите «Старт».'); }
+  } }, 'Подключить бота');
+  openSheet(sheetTop('Бот в Телеграме'), h('div', { class: 'stack' },
+    step(1, 'Откройте в Телеграме BotFather и отправьте ему /newbot. Придумайте боту имя, затем адрес, который заканчивается на bot.', h('a', { class: 'btn soft', style: 'text-align:center;text-decoration:none', target: '_blank', rel: 'noopener', href: 'https://t.me/BotFather' }, 'Открыть BotFather')),
+    step(2, 'Он пришлёт токен. Скопируйте его и вставьте сюда. Никому его не показывайте: он хранится только в вашем Google.', token), save,
+    step(3, 'После подключения откройте бота и нажмите «Старт». Он запомнит вас и не будет принимать сообщения от других.')));
+}
+
 // ---------- слова из сообщения учителя ----------
 async function openMessage() {
   const box = h('textarea', { class: 'field', rows: 5, maxLength: 4000, autocapitalize: 'off', placeholder: 'expulser\nla chair - плоть' });
@@ -495,7 +578,7 @@ async function openMessage() {
   setTimeout(() => box.focus(), 0);
 }
 // Список найденного: всё можно поправить до сохранения. Перевод даёт приложение, перевод учителя — подсказка.
-function reviewMessage(items) {
+function reviewMessage(items, saved) {
   const rows = items.map(({ fr: source, hint }) => {
     const fixed = fixFrench(source);
     const r = { hint, turn: 0, chosen: false };
@@ -530,8 +613,13 @@ function reviewMessage(items) {
     let list = [];
     try { list = await translate(text, 'fr', service()); } catch (e) { r.note.textContent = (e instanceof AppError ? e.message : 'Не получилось перевести.') + ' Перевод можно вписать.'; }
     if (turn !== r.turn || run !== sheetRun) return;
+    let match = matchHint(list, r.hint);
+    // Учитель перевёл иначе: если его слово переводится обратно в то же французское, он имел в виду это значение
+    if (r.hint && !match && list.length) {
+      try { if ((await translate(r.hint, 'ru', service())).some(x => noArticle(x) === noArticle(text))) { match = r.hint; list.unshift(r.hint); } } catch {}
+      if (turn !== r.turn || run !== sheetRun) return;
+    }
     r.busy = false; r.ru.placeholder = 'По-русски';
-    const match = matchHint(list, r.hint);
     if (!r.typed) r.ru.value = match || list[0] || r.hint;
     const all = [...new Set([...list, r.hint && !match && r.hint].filter(Boolean))];
     r.variants.replaceChildren(...(all.length > 1 ? all.map(v => h('button', { type: 'button', onclick: () => { r.ru.value = v; r.sort(); count(); } }, v === r.hint && !list.includes(v) ? `${v} (учитель)` : v)) : []));
@@ -552,6 +640,7 @@ function reviewMessage(items) {
     sheet.close(); if (tab !== 'translate') render();
     toast(`Добавлено: ${nWords(fresh.length)}${same ? `. Уже были: ${same}` : ''}`, fresh.length > 0);
     examplesFor(fresh);
+    saved?.();
   }
   openSheet(sheetTop('Проверьте слова'), h('div', { class: 'stack' }, h('p', { class: 'mute' }, 'Снимите отметку с того, что добавлять не нужно. Любое поле можно исправить.'), ...rows.map(r => r.box), add));
   count();
@@ -710,7 +799,7 @@ function drawCards() {
     h('div', { class: 'row', style: 'margin-bottom:14px' }, h('button', { class: 'btn', onclick: () => editWord({}) }, '+ Слово'), h('button', { class: 'btn soft', onclick: () => nameTopic() }, '+ Тема')),
     h('button', { class: 'btn soft', style: 'margin-bottom:14px', onclick: openMessage }, 'Слова из сообщения'),
     state.words.length > 0 && h('button', { class: 'btn soft', style: 'margin-bottom:14px', onclick: openResort }, 'Пересобрать темы'),
-    backupHint(),
+    mailHint(), backupHint(),
     used.length
       ? h('div', { class: 'tiles' }, used.map(t => h('button', { class: 'tile', onclick: () => { place = { page: 'groups', topic: t.id }; render(true); } }, h('b', {}, t.name), h('span', { class: 'chip' }, nWords(t.n)))))
       : h('div', { class: 'box stack' }, h('h2', {}, 'Здесь появятся ваши темы'), h('p', {}, 'Нажмите «+ Слово» и напишите его по-французски или по-русски. Перевод и тема подберутся сами.')));
@@ -911,6 +1000,7 @@ function openSettings() {
     h('b', { style: 'margin-top:10px' }, 'Больше переводов'),
     h('p', { class: 'mute' }, service().scriptUrl ? 'Сейчас переводит Google через ваш аккаунт.' : 'Сейчас переводит бесплатный сервис MyMemory. Можно подключить Google без банковской карты.'),
     h('button', { class: 'btn soft', onclick: openGoogle }, service().scriptUrl ? 'Настройки Google' : 'Подключить Google'),
+    h('button', { class: 'btn soft', onclick: openBot }, 'Бот в Телеграме'),
     h('label', {}, 'Или укажите почту: MyMemory даст до 50 000 знаков в день вместо 5000. Почта будет отправляться ему вместе с текстом.', mail),
     h('button', { class: 'btn soft', onclick: () => {
       const v = mail.value.trim();
@@ -940,7 +1030,7 @@ function openGoogle() {
       try { await navigator.clipboard.writeText(GOOGLE_SCRIPT); toast('Код скопирован'); } catch { code.focus(); code.select(); toast('Скопируйте выделенный код вручную.'); }
     } }, 'Скопировать код')),
     step(2, 'Откройте новый проект Google, сотрите всё, что там есть, вставьте код и сохраните.', h('a', { class: 'btn soft', style: 'text-align:center;text-decoration:none', target: '_blank', rel: 'noopener', href: 'https://script.google.com/create' }, 'Открыть Google')),
-    step(3, 'Нажмите Deploy («Развернуть»), затем New deployment («Новое развертывание»), тип Web app («Веб-приложение»). В поле Execute as («Запуск от имени») оставьте себя, в поле Who has access («У кого есть доступ») выберите Anyone («Все»). Подтвердите и разрешите доступ, если Google спросит.'),
+    step(3, 'Нажмите Deploy («Развернуть»), затем New deployment («Новое развертывание»), тип Web app («Веб-приложение»). В поле Execute as («Запуск от имени») оставьте себя, в поле Who has access («У кого есть доступ») выберите Anyone («Все»). Подтвердите и разрешите доступ. Если Google покажет предупреждение, что приложение не проверено, это ваш собственный код: нажмите Advanced («Дополнительные настройки») и перейдите дальше.'),
     step(4, 'Скопируйте адрес, который заканчивается на /exec, и вставьте сюда. Никому его не показывайте.', url), save,
     service().scriptUrl && h('button', { class: 'btn danger', onclick: () => { if (setService({ scriptUrl: '' })) { sheet.close(); toast('Теперь переводит MyMemory'); } } }, 'Отключить Google')));
 }
@@ -968,6 +1058,8 @@ if ('serviceWorker' in navigator && location.protocol === 'https:') {
   }).catch(() => {});
 }
 render();
+checkBot();
+document.addEventListener('visibilitychange', () => { if (!document.hidden) checkBot(); });
 lexiconReady.then(sortLoose, () => {});
 checkOldExamples();
 try { if (localStorage.getItem('french-app-voice-loading')) { loadingMark(false); voiceFallback('В прошлый раз голосовой ввод закрыл приложение: телефону, видимо, не хватило памяти.'); } } catch {}
