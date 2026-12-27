@@ -1,6 +1,6 @@
 // Чтобы приложение открывалось без интернета. Сначала свежая версия из сети, без сети — сохранённая.
-const CACHE = 'french-app-11';
-const FILES = ['./', 'index.html', 'style.css', 'topics.js', 'logic.js', 'lexicon.js', 'message.js', 'words-fr.txt', 'words-ru.txt', 'app.js', 'voice.js', 'voice/recorder.js', 'voice/worker.js', 'voice/engine.js', 'voice/sherpa-onnx-asr.js', 'manifest.webmanifest', 'frog-180.png', 'frog-192.png', 'frog-512.png'];
+const CACHE = 'french-app-12';
+const FILES = ['./', 'index.html', 'style.css', 'topics.js', 'logic.js', 'lexicon.js', 'message.js', 'words-fr.txt', 'words-ru.txt', 'words-near.txt', 'app.js', 'voice.js', 'voice/recorder.js', 'voice/worker.js', 'voice/engine.js', 'voice/sherpa-onnx-asr.js', 'manifest.webmanifest', 'frog-180.png', 'frog-192.png', 'frog-512.png'];
 self.addEventListener('install', e => e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES.map(f => new Request(f, { cache: 'reload' })))).then(() => self.skipWaiting())));
 self.addEventListener('activate', e => e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k.startsWith('french-app-') && k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim())));
 self.addEventListener('fetch', e => {

@@ -91,6 +91,7 @@ async function recognizeSpeech(lang, samples, rate) {
 // Запись останавливается сама через секунду тишины после слов, через 5 секунд без речи или по повторному нажатию.
 // Вызывать прямо из нажатия: иначе iPhone не разрешит включить звук.
 function recordSpeech() {
+  soundMode('play-and-record');
   const ctx = new (window.AudioContext || window.webkitAudioContext)();
   const resumed = ctx.resume();
   let finish, stream, node, src, closed = false, manual = false;

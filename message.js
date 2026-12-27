@@ -1,7 +1,42 @@
 // Разбор сообщения учителя: выделяет французское и исправляет написание. Всё считается в телефоне.
 const FR_CHARS = "a-zà-öø-ÿœæ", fold = s => s.toLowerCase().replace(/œ/g, 'oe').replace(/æ/g, 'ae').normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-const ARTICLES = { le: 1, la: 1, un: 1, une: 1 };
 const HARD_H = /^(?:hach|hain|haï|hall$|halte|hamac|hambur|hameau|hamster|hanch|hand|hareng|haricot|harc|harp|hasard|hât|hauss|haut|havre|héris|hern|héros$|heurt|hibou|hiérarch|hobby|hockey|homard|hont|hors|hott|houl|houss|hublot|huit|hurl|hutt)/;
+
+// ---------- определённый артикль ----------
+// Слова, у которых род зависит от значения: первым идёт женский род
+const TWO_GENDERS = { livre: /фунт/, tour: /башн|вышк/, mode: /^мод/, poste: /почт/, voile: /парус/, moule: /миди|ракушк/, manche: /рукав/, somme: /сумм/, poêle: /сковород/, 'mémoire': /памят/, physique: /физик/, 'crêpe': /блин/, pendule: /час/, critique: /критика|рецензи/, vase: /ил$|тина/, page: /страниц/, vapeur: /пар$/, aide: /помощь$/, garde: /охран|стража/, finale: /./ };
+const RU_NOUN_O = /(?:ство|[нлр]цо|льце|(?:^|[^а-я])(?:окно|место|дело|слово|письмо|лицо|тело|озеро|дерево|яйцо|молоко|масло|мясо|вино|пиво|небо|зеркало|кресло|колесо|право|лето|утро|число|стекло|железо|золото|серебро|перо|ведро|мыло|крыло|метро|пальто|кино|радио|яблоко|облако|болото|зерно|дно|горло|плечо|колено|ухо|чудо|добро|зло|село|одеяло|покрывало|начало|правило|блюдо|платье|фото|видео|пианино|какао))$/;
+// Похоже ли русское слово на существительное: у chaud, bien или manger артикля быть не должно
+function ruIsNoun(ru) {
+  const list = ruWords(ru.replace(/\([^)]*\)/g, ' ').split(/[,;/]/)[0]);
+  if (!list.length || list.length > 3) return false;
+  const verb = w => /(?:ться|тись|чься|ти)$/.test(w) || (/(?:ть|чь)$/.test(w) && !RU_NOUNS.test(w));
+  if (list.some(verb)) return false;
+  const adjective = w => /(?:ый|ий|ой|ая|яя|ое|ее|ые|ие|ого|его|ую)$/.test(w) && !/(?:ние|тие|вие|рие|лие|сие|дие|рий|гий|герой|бой|покой|рой|слой|строй|рабочий|животное|будущее|прошлое|мороженое|насекомое|ванная|гостиная|столовая|запятая|взрослый|больной|учёный|ученый)$/.test(w);
+  const w = list.find(x => !adjective(x));
+  return !!w && (!/о$/.test(w) || RU_NOUN_O.test(w)) && !/^(?:я|ты|он|она|мы|вы|они|да|нет|все|всегда|никогда|завтра|вчера|сегодня|сейчас|теперь|уже|еще|очень|здесь|там|тут|где|куда|когда|как|раньше|позже|лучше|хуже|больше|меньше|вниз|вверх|назад|вперед|дома|домой|внутри|снаружи|вместе|потом|перед|после|против|через|между|если|или|но|потому|один|два|три|пять|десять)$/.test(w);
+}
+// Ставит le, la, l' или les перед отдельным существительным. Неопределённый артикль заменяет определённым.
+function withArticle(text, ru = '') {
+  const m = /^(?:(le|la|les|un|une) |(l)')?([^ ']+)((?: (?:de|du|des|d'|à|au|aux|en) ?[^ ].*)?)$/i.exec(text);
+  if (!m) return text;
+  const noun = m[3], low = noun.toLowerCase(), code = frCode(low) || '', kind = (/[mfxp]$/i.exec(code) || [''])[0], had = (m[1] || m[2] || '').toLowerCase();
+  if (!kind || /[.!?]$/.test(text) || (!had && /^(?:bonjour|bonsoir|merci|salut|pardon|bravo|adieu|attention)$/.test(low))) return text;
+  if (!had && kind !== kind.toLowerCase() && !ruIsNoun(ru)) return text;
+  if (!had && ru && !ruIsNoun(ru) && !/[a-z]/i.test(ru) && /(?:ть|ться|чь|ти)$/.test(ruWords(ru)[0] || '')) return text;
+  const k = kind.toLowerCase();
+  if (k === 'p' || (had === 'les' && k !== 'p')) return `les ${noun}${m[4]}`;
+  const vowel = (/^[aeiouyàâéèêëîïôœ]/.test(low) && !/^(?:oui|onz|yaourt|yacht|yoga|ouistiti)/.test(low)) || (low[0] === 'h' && !HARD_H.test(low));
+  if (vowel) return `l'${noun}${m[4]}`;
+  const both = TWO_GENDERS[low];
+  const fem = k === 'f' || (k === 'x' && (both && ru ? both.test(norm(ru)) : had === 'la' || had === 'une'));
+  return `${fem ? 'la' : 'le'} ${noun}${m[4]}`;
+}
+// Род слова, если его не видно из-за l'
+function hiddenGender(fr) {
+  const k = /^l'/i.test(norm(fr)) ? (/[mfx]$/i.exec(frCode(noArticle(fr)) || '') || [''])[0].toLowerCase() : '';
+  return { m: 'мужской род, un', f: 'женский род, une' }[k] || '';
+}
 
 // Возвращает [{ fr, hint }]: французское как написано и перевод учителя, если он есть
 function parseMessage(text) {
@@ -88,12 +123,12 @@ function spellings(w, alone) {
 }
 
 // { text, changed, unknown, more }: исправленный текст, есть ли незнакомые слова, другие варианты для одного слова
-function fixFrench(src) {
+function fixFrench(src, ru = '') {
   prepareSpelling();
   let text = src.replace(/[’‘`´]/g, "'").replace(/\s+/g, ' ').trim(), unknown = false, more = [];
   const single = !/[ ']/.test(noArticle(text));
   if (tokens(text).length <= 3 && !/[.!?]$/.test(text) && !SUBJECT.test(norm(text))) text = text[0].toLowerCase() + text.slice(1);
-  if (!byFold) return { text, changed: false, unknown: false, more };
+  if (!text || !byFold) return { text, changed: false, unknown: false, more };
   let first = true;
   text = text.replace(new RegExp(`[${FR_CHARS}]+(?:-[${FR_CHARS}]+)*'?`, 'gi'), raw => {
     const start = first; first = false;
@@ -107,20 +142,8 @@ function fixFrench(src) {
     return raw[0] !== w[0] ? list[0][0].toUpperCase() + list[0].slice(1) : list[0];
   });
   text = text.replace(/oe(?=u|il)/g, 'œ').replace(/Oe(?=u|il)/g, 'Œ'); // coeur → cœur
-  // Артикль: исправляем род, к отдельному существительному добавляем
-  const withArticle = (art, noun) => {
-    const g = (/[mfx]$/i.exec(frCode(noun) || '') || [''])[0].toLowerCase(), vowel = /^[aeiouyàâéèêëîïôœ]/.test(noun) && !/^(?:oui|onz|yaourt|yacht|yoga)/.test(noun) || (noun[0] === 'h' && !HARD_H.test(noun));
-    const fem = g === 'f' || (g !== 'm' && (art === 'la' || art === 'une'));
-    if (art === 'un' || art === 'une') return `${g ? fem ? 'une' : 'un' : art} ${noun}`;
-    return vowel && g ? `l'${noun}` : `${g ? fem ? 'la' : 'le' : art} ${noun}`;
-  };
-  const m = /^(?:(le|la|un|une) )?([^ ']+)$/i.exec(text);
-  if (m) {
-    const noun = m[2].toLowerCase(), code = frCode(noun) || '';
-    if (m[1] && ARTICLES[m[1].toLowerCase()]) text = withArticle(m[1].toLowerCase(), noun);
-    else if (/[mf]$/.test(code)) text = withArticle('le', noun);
-    more = more.map(x => /[mf]$/.test(frCode(x) || '') || m[1] ? withArticle((m[1] || 'le').toLowerCase(), x) : x);
-  }
+  text = withArticle(text, ru);
+  more = more.map(x => withArticle(x, ru));
   return { text, changed: norm(text) !== norm(src), unknown, more };
 }
 
