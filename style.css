@@ -126,3 +126,14 @@ mark { background: var(--green); color: inherit; border-radius: 6px; padding: 0 
 .num svg { width: 19px; height: 19px; }
 .line { border-bottom: 1px solid var(--line); padding: 8px 0; }
 .word-row .added { background: var(--green); color: var(--on-green); }
+.sound:active, .icon:active { transform: scale(.9); }
+.sound.on, .word-row .sound.on { background: var(--main); color: var(--on-main); animation: pulse 1s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity: .6; } }
+.typed { font-size: 23px; font-weight: 600; }
+.typed::placeholder { font-size: 17px; font-weight: 400; }
+.board { display: grid; gap: 7px; margin: 0 -10px; }
+.board > div { display: flex; gap: 5px; justify-content: center; }
+.board button { flex: 0 1 calc(10% - 4.5px); min-width: 0; height: 44px; padding: 0; border-radius: 10px; background: var(--card); color: var(--ink); font-size: 21px; font-weight: 550; box-shadow: 0 1px 2px rgb(60 30 110 / .18); }
+.board button:active { background: var(--main); color: var(--on-main); }
+.board .marks { flex-wrap: wrap; } .board .marks button { flex-basis: calc(14.28% - 4.5px); height: 40px; background: var(--soft); color: var(--on-soft); }
+.board .wide { flex: 0 1 calc(15% - 2px); background: var(--soft); } .board .space { flex: 1; font-size: 16px; } .board .go { flex: 1.6; background: var(--main); color: var(--on-main); font-size: 17px; font-weight: 650; }

@@ -151,40 +151,6 @@ function ask(title, text, yes, fn) {
     h('button', { class: 'btn soft', onclick: () => sheet.close() }, 'Отмена')));
 }
 
-// ---------- озвучка: голос самого телефона ----------
-// Режим звука iPhone: playback слышно и при включённом беззвучном режиме, для записи нужен другой
-const soundMode = type => { try { if (navigator.audioSession) navigator.audioSession.type = type; } catch {} };
-const speech = { run: 0, now: null };
-function speak(text, lang = 'fr', auto = false) { // auto — приложение озвучивает само, об ошибке скажем один раз
-  if (!('speechSynthesis' in window)) return toast('На этом устройстве нет озвучки.');
-  const synth = speechSynthesis, run = ++speech.run, name = lang === 'fr' ? 'французского' : 'русского';
-  soundMode('playback');
-  const say = again => {
-    if (run !== speech.run) return;
-    const u = speech.now = new SpeechSynthesisUtterance(text); // ссылку держим, иначе Safari теряет события
-    const same = synth.getVoices().filter(v => v.lang.replace('_', '-').toLowerCase().startsWith(lang));
-    u.lang = lang === 'fr' ? 'fr-FR' : 'ru-RU'; u.rate = 0.9;
-    // Выбранный голос может быть не скачан, поэтому вторая попытка идёт без него
-    const v = same.find(x => x.lang.replace('_', '-') === u.lang) || same[0];
-    if (v && !again) u.voice = v;
-    let started = false;
-    const failed = () => {
-      if (started || run !== speech.run) return;
-      started = true;
-      if (!again) { synth.cancel(); setTimeout(() => say(true), 300); }
-      else { const first = !speech.broken; speech.broken = true; if (first || !auto) toast(`Звук не включился. Проверьте громкость и есть ли в iPhone голос для ${name} языка.`); soundFailed(); }
-    };
-    u.onstart = u.onend = () => { started = true; speech.broken = false; };
-    u.onerror = e => { if (!/interrupted|canceled/.test(e.error)) failed(); };
-    synth.resume();
-    synth.speak(u);
-    setTimeout(failed, 2500);
-  };
-  // Safari молча теряет фразу, если она идёт сразу после cancel(). Поэтому останавливаем только то, что звучит, и ждём.
-  if (synth.speaking || synth.pending) { synth.cancel(); setTimeout(say, 250); } else say();
-}
-const soundBtn = (text, lang) => iconBtn('sound', 'Послушать', e => { e.stopPropagation(); speak(text, lang); });
-
 // ---------- голосовой ввод ----------
 const talk = { phase: '', lang: '', rec: null, run: 0, redraw: () => {} };
 function stopTalk() {
@@ -202,8 +168,7 @@ function voiceButtons(put) {
   }));
   const say = async lang => {
     if (!voiceSupported()) return voiceFallback('На этом телефоне кнопка не работает.');
-    if ('speechSynthesis' in window && speechSynthesis.speaking) speechSynthesis.cancel();
-    speech.run++;
+    stopSound();
     stopTalk();
     const run = talk.run;
     if (!voiceReady[lang]) return voiceSetup(lang);
@@ -918,6 +883,9 @@ function openSettings() {
     h('p', { class: 'mute' }, 'Слова хранятся только в этом телефоне. Копию можно сохранить в «Файлы» и потом вернуть все слова из неё. ' + (state.savedAt ? 'Последняя копия: ' + new Date(state.savedAt).toLocaleDateString('ru-RU') + '.' : 'Копии пока нет.')),
     h('button', { class: 'btn', disabled: !state.words.length, onclick: backup }, 'Сохранить копию'),
     h('button', { class: 'btn soft', onclick: () => file.click() }, 'Вернуть слова из копии'), file,
+    h('b', { style: 'margin-top:10px' }, 'Звук'),
+    h('p', { class: 'mute' }, ownVoice('fr') ? 'Слова произносит голос приложения.' : soundPref() === 'phone' ? 'Слова произносит голос iPhone. Если его не слышно, включите голос приложения.' : 'Голос ещё не выбран.'),
+    h('button', { class: 'btn soft', onclick: () => soundSetup() }, ownVoice('fr') ? 'Проверить голос' : 'Включить голос приложения'),
     h('b', { style: 'margin-top:10px' }, 'Больше переводов'),
     h('p', { class: 'mute' }, service().scriptUrl ? 'Сейчас переводит Google через ваш аккаунт.' : 'Сейчас переводит бесплатный сервис MyMemory. Можно подключить Google без банковской карты.'),
     h('button', { class: 'btn soft', onclick: openGoogle }, service().scriptUrl ? 'Настройки Google' : 'Подключить Google'),
@@ -962,7 +930,7 @@ function render(top) {
   document.querySelectorAll('#tabs button').forEach(b => b.dataset.tab === tab ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'));
   if (top) scrollTo(0, 0);
 }
-function go(t) { stopTalk(); speech.run++; if (t === 'learn' && tab === 'learn' && !run) learn.id = ''; if (t === 'cards') place = { page: 'topics' }; tab = t; render(true); }
+function go(t) { stopTalk(); stopSound(); if (t === 'learn' && tab === 'learn' && !run) learn.id = ''; if (t === 'cards') place = { page: 'topics' }; tab = t; render(true); }
 document.querySelectorAll('#tabs button').forEach(b => b.addEventListener('click', () => go(b.dataset.tab)));
 addEventListener('storage', e => { if (e.key === KEY) { try { state = readState(); if (!sheet.open) render(); } catch {} } });
 document.addEventListener('touchstart', () => {}, { passive: true });
@@ -988,5 +956,6 @@ function addArticles() {
 render();
 lexiconReady.then(() => { sortLoose(); addArticles(); }, () => {});
 checkOldExamples();
+try { if (localStorage.getItem(SOUND_MARK)) { soundMark(false); setSoundPref('phone'); toast('В прошлый раз голос приложения закрыл его: телефону, видимо, не хватило памяти. Пока включён голос iPhone.'); } } catch {}
 try { if (localStorage.getItem('french-app-voice-loading')) { loadingMark(false); voiceFallback('В прошлый раз голосовой ввод закрыл приложение: телефону, видимо, не хватило памяти.'); } } catch {}
 if (storageBroken) toast('Не удалось прочитать сохранённые слова. Новые слова сейчас не сохранятся.');

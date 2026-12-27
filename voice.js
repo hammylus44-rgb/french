@@ -5,6 +5,9 @@ const VOICE_FILES = {
   engine: { wasm: ['voice/engine.wasm', 11545586] },
   ru: { encoder: ['voice/ru/encoder.onnx', 26214060], decoder: ['voice/ru/decoder.onnx', 2093080], joiner: ['voice/ru/joiner.onnx', 259417], tokens: ['voice/ru/tokens.txt', 6388] },
   fr: { encoder: ['voice/fr/encoder.onnx', 70092599], decoder: ['voice/fr/decoder.onnx', 617488], joiner: ['voice/fr/joiner.onnx', 336817], tokens: ['voice/fr/tokens.txt', 5415] },
+  // Голос приложения, см. sound.js
+  'say-fr': { wasm: ['voice/say/engine.wasm', 11779250], model: ['voice/say/fr/model.onnx', 18579718], tokens: ['voice/say/fr/tokens.txt', 921], dict: ['voice/say/fr/dict.bin', 63727], rules: ['voice/say/fr/lang.bin', 79], phontab: ['voice/say/phontab.bin', 55796], phonindex: ['voice/say/phonindex.bin', 39074], phondata: ['voice/say/phondata.bin', 550424], intonations: ['voice/say/intonations.bin', 2040] },
+  'say-ru': { wasm: ['voice/say/engine.wasm', 11779250], model: ['voice/say/ru/model.onnx', 18579710], tokens: ['voice/say/ru/tokens.txt', 907], dict: ['voice/say/ru/dict.bin', 8532392], rules: ['voice/say/ru/lang.bin', 57], phontab: ['voice/say/phontab.bin', 55796], phonindex: ['voice/say/phonindex.bin', 39074], phondata: ['voice/say/phondata.bin', 550424], intonations: ['voice/say/intonations.bin', 2040] },
 };
 const voiceSupported = () => !!(navigator.mediaDevices?.getUserMedia && window.AudioWorkletNode && window.Worker && window.WebAssembly && window.caches);
 const voiceList = lang => ({ ...VOICE_FILES.engine, ...VOICE_FILES[lang] });
@@ -52,6 +55,7 @@ function dropEngine(error) {
 }
 function loadEngine(lang) {
   if (engine.lang === lang && engine.ready) return engine.ready;
+  dropSayer(); // вместе с голосом приложения может не хватить памяти
   dropEngine();
   const w = engine.worker = new Worker('voice/worker.js');
   engine.lang = lang;

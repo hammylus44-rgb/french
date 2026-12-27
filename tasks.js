@@ -3,7 +3,7 @@ const DAY = 86400000, STEPS = [0, 1, 3, 7, 16, 35]; // через сколько
 const GOAL = 20, ROUND = 10;
 const dayKey = (t = Date.now()) => { const d = new Date(t); return [d.getFullYear(), d.getMonth() + 1, d.getDate()].map(n => String(n).padStart(2, '0')).join('-'); };
 const level = w => Math.min(5, Math.max(0, w.lvl || 0));
-const canHear = () => 'speechSynthesis' in window && !speech.broken; // звук не включился: заданий на слух не даём
+const canHear = () => (ownVoice('fr') || soundPref() === 'phone') && !speech.broken; // звука нет: заданий на слух не даём
 // Звук пропал посреди задания на слух: показываем слово, чтобы не застрять
 function soundFailed() {
   const task = run?.tasks[run.i];
@@ -126,7 +126,7 @@ function finishTask(task, ok, note = '') {
 }
 function goNext() { run.i++; keepRun(); render(true); }
 function leaveRun() {
-  const back = run?.kind; run = null; keepRun(); stopTalk(); speech.run++; if (canHear() && speechSynthesis.speaking) speechSynthesis.cancel();
+  const back = run?.kind; run = null; keepRun(); stopTalk(); stopSound();
   if (back === 'lesson') tab = 'learn';
   render(true);
 }
@@ -153,17 +153,23 @@ function drawChoose(task, done) {
   return [askBox(task, done), h('div', { class: 'options' }, task.options.map(o => h('button', { lang: task.lang, disabled: done, class: done ? o === task.answer ? 'right' : o === task.chosen ? 'wrong' : '' : '',
     onclick: () => { task.chosen = o; finishTask(task, o === task.answer); } }, o)))];
 }
-const ACCENTS = [...'éèêàçùâîôœ', "'"];
+// Своя клавиатура: iPhone не открывает системную без касания, а французской на нём может не быть
+const KEY_ROWS = ['qwertyuiop', 'asdfghjkl', 'zxcvbnm', 'éèêëàâçùûîïôœ'];
 function drawType(task, done) {
-  const input = h('input', { class: 'field', style: 'font-size:21px', lang: 'fr', value: task.typed || '', disabled: done, autocapitalize: 'off', autocomplete: 'off', spellcheck: false, 'aria-label': 'Ваш ответ', placeholder: 'Пишите здесь', enterKeyHint: 'done',
+  const input = h('input', { class: 'field typed', lang: 'fr', value: task.typed || '', disabled: done, autocapitalize: 'off', autocomplete: 'off', spellcheck: false, inputMode: 'none', 'aria-label': 'Ваш ответ', placeholder: 'Нажимайте на буквы внизу',
     oninput: () => { task.typed = input.value; }, onkeydown: e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); check(); } } });
   input.setAttribute('autocorrect', 'off');
-  const check = () => { if (!input.value.trim()) return input.focus(); const r = checkTyped(input.value, task.answer); finishTask(task, r.ok, r.note); };
-  const put = c => { const a = input.selectionStart ?? input.value.length, b = input.selectionEnd ?? a; input.value = input.value.slice(0, a) + c + input.value.slice(b); task.typed = input.value; input.focus(); input.setSelectionRange(a + c.length, a + c.length); };
-  if (!done) setTimeout(() => { if (view.contains(input)) input.focus(); }, 0);
+  const check = () => { if (!input.value.trim()) return toast('Сначала напишите слово.'); const r = checkTyped(input.value, task.answer); finishTask(task, r.ok, r.note); };
+  const put = (c, back = 0) => {
+    const b = input.selectionEnd ?? input.value.length, s = input.selectionStart ?? b, a = back && s === b ? Math.max(0, s - 1) : s;
+    input.value = input.value.slice(0, a) + c + input.value.slice(b); task.typed = input.value; keepRun();
+    input.focus({ preventScroll: true }); input.setSelectionRange(a + c.length, a + c.length);
+  };
+  const key = (label, name, fn, cls = '') => h('button', { type: 'button', class: cls, 'aria-label': name, onpointerdown: e => e.preventDefault(), onclick: fn }, label);
+  if (!done) setTimeout(() => { if (view.contains(input)) { input.focus({ preventScroll: true }); input.setSelectionRange(input.value.length, input.value.length); } }, 0);
   return [askBox(task, done), h('div', { class: 'stack' }, input,
-    !done && h('div', { class: 'keys' }, ACCENTS.map(c => h('button', { type: 'button', 'aria-label': `Буква ${c}`, onpointerdown: e => e.preventDefault(), onclick: () => put(c) }, c))),
-    !done && h('button', { class: 'btn', onclick: check }, 'Проверить'),
+    !done && h('div', { class: 'board', lang: 'fr' }, KEY_ROWS.map((r, i) => h('div', { class: i === 3 ? 'marks' : '' }, [...r].map(c => key(c, `Буква ${c}`, () => put(c))), i === 2 && key('⌫', 'Стереть букву', () => put('', 1), 'wide'))),
+      h('div', {}, key("'", 'Апостроф', () => put("'")), key('-', 'Дефис', () => put('-')), key('пробел', 'Пробел', () => put(' '), 'space'), key('Проверить', 'Проверить', check, 'go'))),
     !done && h('button', { class: 'btn text', onclick: () => finishTask(task, false) }, 'Не помню'))];
 }
 function drawBuild(task, done) {
@@ -222,7 +228,7 @@ function drawTrain() {
   pick.value = train.topic;
   const words = train.topic ? wordsIn(train.topic) : state.words, s = wordStats(words), today = (state.days || {})[dayKey()] || 0, n = streak(), none = !words.length;
   const week = Array.from({ length: 7 }, (_, i) => Date.now() - (6 - i) * DAY);
-  const mode = (name, text, m) => h('button', { class: 'tile group', disabled: none, onclick: () => { if (m === 'listen') speech.broken = false; startWords(m, train.topic); } }, h('b', {}, name), h('span', { class: 'mute' }, text));
+  const mode = (name, text, m) => h('button', { class: 'tile group', disabled: none, onclick: () => { if (m === 'listen') { speech.broken = false; if (!canHear()) return soundSetup(); } startWords(m, train.topic); } }, h('b', {}, name), h('span', { class: 'mute' }, text));
   show(h('div', { class: 'top' }, h('h1', {}, 'Тренировка')),
     h('div', { class: 'box stack' }, h('div', { class: 'row' }, h('h2', { style: 'flex:1' }, today >= GOAL ? 'Цель на сегодня выполнена' : `Сегодня: ${today} из ${GOAL}`), n > 0 && h('span', { class: 'chip' }, `${plural(n, 'день', 'дня', 'дней')} подряд`)),
       h('div', { class: 'bar' }, h('i', { style: `width:${Math.min(100, today / GOAL * 100)}%` })),
