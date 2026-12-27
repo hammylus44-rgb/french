@@ -21,7 +21,7 @@ function withArticle(text, ru = '') {
   const m = /^(?:(le|la|les|un|une) |(l)')?([^ ']+)((?: (?:de|du|des|d'|à|au|aux|en) ?[^ ].*)?)$/i.exec(text);
   if (!m) return text;
   const noun = m[3], low = noun.toLowerCase(), code = frCode(low) || '', kind = (/[mfxp]$/i.exec(code) || [''])[0], had = (m[1] || m[2] || '').toLowerCase();
-  if (!kind || /[.!?]$/.test(text) || (!had && /^(?:bonjour|bonsoir|merci|salut|pardon|bravo|adieu|attention)$/.test(low))) return text;
+  if (!kind || /[.!?]$/.test(text) || (!had && /^(?:bonjour|bonsoir|merci|salut|pardon|bravo|adieu|attention|noël|deux|trois|quatre|cinq|six|sept|huit|neuf|dix|onze|douze|treize|quatorze|quinze|seize|vingt|trente|quarante|cinquante|soixante|cent|mille|zéro)$/.test(low))) return text;
   if (!had && kind !== kind.toLowerCase() && !ruIsNoun(ru)) return text;
   if (!had && ru && !ruIsNoun(ru) && !/[a-z]/i.test(ru) && /(?:ть|ться|чь|ти)$/.test(ruWords(ru)[0] || '')) return text;
   const k = kind.toLowerCase();
@@ -100,7 +100,20 @@ function distance(a, b, max) {
   }
   return p[b.length];
 }
-const knownWord = w => !!frCode(w) || /^\d+$/.test(w) || (w.includes('-') && w.split('-').every(x => !x || frCode(x)));
+// Слов, которых нет в файле, но которые пишутся верно: слитные предлоги, числа и редкие формы глаголов
+const EXTRA = new Set('au aux du des parce huit huitième jusque lorsque puisque quelqu presque ok allô euh zut youpi bof adn france paris europe londres amérique angleterre italie espagne allemagne russie moscou belgique suisse canada japon chine portugal lyon marseille'.split(' '));
+function verbForm(w) {
+  const future = /^(.+r)(?:ai|as|a|ons|ez|ont|ais|ait|ions|iez|aient)$/.exec(w);
+  if (future && (lexFr.has(future[1]) || lexFr.has(future[1] + 'e'))) return true;
+  const er = /^(.{2,}?)(?:e|es|ent|ons|ez|ais|ait|ions|iez|aient|ai|as|a|âmes|èrent|ant|ée?s?)$/.exec(w);
+  if (er) for (let n = er[1].length; n < w.length; n++) {
+    const base = w.slice(0, n), end = w.slice(n);
+    if (/^(?:e|es|ent|ons|ez|ais|ait|ions|iez|aient|ai|as|a|âmes|èrent|ant|ée?s?)$/.test(end) && lexFr.has(base + 'er') && !/[gc]$/.test(base)) return true;
+  }
+  return false;
+}
+const knownPart = w => !!frCode(w) || lexFr.has(w) || EXTRA.has(w);
+const knownWord = w => knownPart(w) || /^\d+$/.test(w) || (w.includes('-') && w.split('-').every(x => !x || knownPart(x))) || verbForm(w);
 // Варианты правильного написания, лучшие впереди
 function spellings(w, alone) {
   const key = fold(w), found = new Map(), put = (x, cost) => { if (!found.has(x) || found.get(x) > cost) found.set(x, cost); };
@@ -147,6 +160,19 @@ function fixFrench(src, ru = '') {
   return { text, changed: norm(text) !== norm(src), unknown, more };
 }
 
+// То же для слова внутри текста: без артикля
+function fixWords(w) {
+  prepareSpelling();
+  let unknown = false;
+  const text = !byFold ? w : w.replace(new RegExp(`[${FR_CHARS}]+(?:-[${FR_CHARS}]+)*`, 'gi'), x => {
+    const low = x.toLowerCase();
+    if (low.length < 3 || knownWord(low) || /^(?:qu|jusqu|lorsqu|puisqu|quelqu|aujourd|hui|presqu)$/.test(low)) return x;
+    const best = JOINED[fold(low)] || spellings(low, false)[0];
+    if (!best) { unknown = true; return x; }
+    return best;
+  });
+  return { text, unknown };
+}
 // Какой из переводов ближе к переводу учителя. null, если ни один не похож.
 function matchHint(list, hint) {
   const base = s => norm(s).split(/[^а-я]+/).filter(w => w.length > 2).map(w => w.slice(0, Math.max(3, w.length - 2)));

@@ -102,7 +102,7 @@ const ICONS = {
   sound: 'M4 9.500v5h3.500L12 18.500v-13L7.500 9.500zM15.500 9a4.200 4.200 0 0 1 0 6M18 6.500a8 8 0 0 1 0 11',
   swap: 'M4 9h15l-4-4M20 15H5l4 4', back: 'M15 5l-7 7 7 7', close: 'M6 6l12 12M18 6L6 18', next: 'M9 5l7 7-7 7',
   trash: 'M5 7h14M10 7V4.500h4V7M7 7l1 12.500h8L17 7M10.500 11v5M13.500 11v5',
-  gear: 'M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4', plus: 'M12 5v14M5 12h14', edit: 'M4 20l1-4L16.500 4.500l3 3L8 19z', shuffle: 'M4 7h3c5 0 5 10 10 10h3l-2.500-2.500M20 17l-2.500 2.500M4 17h3c2 0 3-1.500 4-3.200M14 8.500c.8-.9 1.700-1.500 3-1.500h3l-2.500-2.500M20 7l-2.500 2.500',
+  gear: 'M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4', plus: 'M12 5v14M5 12h14', check: 'M5 12.500l4.500 4.500L19 7', edit: 'M4 20l1-4L16.500 4.500l3 3L8 19z', shuffle: 'M4 7h3c5 0 5 10 10 10h3l-2.500-2.500M20 17l-2.500 2.500M4 17h3c2 0 3-1.500 4-3.200M14 8.500c.8-.9 1.700-1.500 3-1.500h3l-2.500-2.500M20 7l-2.500 2.500',
 };
 function icon(name) {
   const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'), p = document.createElementNS(s.namespaceURI, 'path');
@@ -155,7 +155,7 @@ function ask(title, text, yes, fn) {
 // Режим звука iPhone: playback слышно и при включённом беззвучном режиме, для записи нужен другой
 const soundMode = type => { try { if (navigator.audioSession) navigator.audioSession.type = type; } catch {} };
 const speech = { run: 0, now: null };
-function speak(text, lang = 'fr') {
+function speak(text, lang = 'fr', auto = false) { // auto — приложение озвучивает само, об ошибке скажем один раз
   if (!('speechSynthesis' in window)) return toast('На этом устройстве нет озвучки.');
   const synth = speechSynthesis, run = ++speech.run, name = lang === 'fr' ? 'французского' : 'русского';
   soundMode('playback');
@@ -172,9 +172,9 @@ function speak(text, lang = 'fr') {
       if (started || run !== speech.run) return;
       started = true;
       if (!again) { synth.cancel(); setTimeout(() => say(true), 300); }
-      else toast(`Звук не включился. Проверьте громкость и есть ли в iPhone голос для ${name} языка.`);
+      else { const first = !speech.broken; speech.broken = true; if (first || !auto) toast(`Звук не включился. Проверьте громкость и есть ли в iPhone голос для ${name} языка.`); soundFailed(); }
     };
-    u.onstart = u.onend = () => { started = true; };
+    u.onstart = u.onend = () => { started = true; speech.broken = false; };
     u.onerror = e => { if (!/interrupted|canceled/.test(e.error)) failed(); };
     synth.resume();
     synth.speak(u);
@@ -647,7 +647,7 @@ async function checkOldExamples() {
   } catch {} // нет связи: продолжим при следующем запуске
   await examplesFor(missingExamples());
   checking = false;
-  if (fixed && !sheet.open && tab !== 'translate' && !train.game && place.page !== 'review') render();
+  if (fixed && !sheet.open && tab !== 'translate' && !run && place.page !== 'review') render();
 }
 
 // ---------- слово и его контекст ----------
@@ -675,56 +675,6 @@ function viewWord(w) {
       state.words.some(x => x.id === w.id) && h('button', { class: 'btn danger', onclick: () => removeWord(w) }, 'Удалить слово')));
 }
 
-// ---------- тренировка ----------
-const train = { topic: '', game: null };
-function drawTrain() {
-  const g = train.game;
-  if (g) return g.i >= g.items.length ? drawScore() : drawTest();
-  if (lines.on) return drawLines();
-  if (train.topic && !wordsIn(train.topic).length) train.topic = '';
-  const used = usedTopics();
-  const pick = h('select', { class: 'field', onchange: () => { train.topic = pick.value; render(); } }, h('option', { value: '' }, 'Все темы'), used.map(t => h('option', { value: t.id }, t.name)));
-  pick.value = train.topic;
-  const words = train.topic ? wordsIn(train.topic) : state.words;
-  const start = () => { train.game = { items: shuffle(words).slice(0, 10).map(w => w.id), i: 0, right: 0 }; render(true); };
-  show(h('div', { class: 'top' }, h('h1', {}, 'Тренировка')),
-    h('label', { style: 'margin-bottom:14px;color:var(--page-mute)' }, 'Что тренировать', pick),
-    h('div', { class: 'box stack' }, h('h2', {}, 'Тест'), h('p', {}, 'Выберите верный перевод из четырёх. До 10 вопросов.'),
-      h('button', { class: 'btn', disabled: !words.length, onclick: start }, 'Начать тест'), !words.length && h('p', { class: 'mute' }, 'Сначала добавьте слова.')),
-    h('div', { class: 'box stack' }, h('h2', {}, 'Предложения с моими словами'), h('p', {}, 'Готовые французские предложения, где встречаются слова из вашего списка, по возможности сразу несколько.'),
-      h('button', { class: 'btn', disabled: !words.length, onclick: () => { Object.assign(lines, { on: true, items: [], seen: new Set() }); moreSentences(); } }, 'Подобрать предложения')));
-}
-function trainHead() {
-  const g = train.game;
-  return [h('div', { class: 'top' }, iconBtn('back', 'Закончить', () => { train.game = null; render(true); }), h('h2', { style: 'flex:1' }, 'Тест')),
-    h('div', { class: 'row', style: 'margin-bottom:16px' }, h('div', { class: 'bar', style: 'flex:1' }, h('i', { style: `width:${(g.i + 1) / g.items.length * 100}%` })), h('span', { class: 'mute' }, `${g.i + 1} из ${g.items.length}`))];
-}
-// Вопрос хранится в игре, чтобы переход на другую вкладку его не менял.
-function question(make) {
-  const g = train.game;
-  while (g.i < g.items.length) {
-    const w = state.words.find(x => x.id === g.items[g.i]);
-    if (g.q && w && g.q.w.id === w.id) return g.q;
-    if (w && (g.q = make(w))) return g.q;
-    g.items.splice(g.i, 1);
-  }
-  g.q = null; drawScore();
-  return null;
-}
-const nextBtn = () => h('button', { class: 'btn', style: 'margin-top:14px', onclick: () => { train.game.i++; train.game.q = null; render(true); } }, 'Дальше');
-function drawTest() {
-  const g = train.game;
-  const q = question(w => {
-    const to = Math.random() < .5 ? 'ru' : 'fr';
-    return { w: { ...w }, to, options: shuffle([w[to], ...wrongAnswers(w, state.words, to)]), chosen: null };
-  });
-  if (!q) return;
-  const from = q.to === 'ru' ? 'fr' : 'ru', done = q.chosen !== null, right = q.w[q.to];
-  show(...trainHead(), h('div', { class: 'box row' }, h('p', { class: 'ask', lang: from, style: 'flex:1' }, q.w[from]), (from === 'fr' || done) && soundBtn(q.w.fr)),
-    h('div', { class: 'options' }, q.options.map(o => h('button', { lang: q.to, disabled: done, class: done ? o === right ? 'right' : o === q.chosen ? 'wrong' : '' : '',
-      onclick: () => { q.chosen = o; if (o === right) g.right++; render(); } }, o))),
-    h('div', { role: 'status' }, done && h('p', { style: 'margin-top:14px;font-weight:650' }, q.chosen === right ? 'Верно!' : 'Правильный ответ отмечен зелёным.')), done && nextBtn());
-}
 // Предложения, в которых встречаются слова из списка
 const lines = { on: false, items: [], seen: new Set(), busy: false, error: '', run: 0 };
 async function moreSentences() {
@@ -751,12 +701,6 @@ function drawLines() {
     !lines.busy && lines.error && h('div', { class: 'box', role: 'status' }, lines.error),
     ...(lines.busy ? [] : lines.items.map(card)),
     h('button', { class: 'btn', disabled: lines.busy, onclick: moreSentences }, 'Другие предложения'));
-}
-function drawScore() {
-  const g = train.game, n = g.items.length;
-  show(h('div', { class: 'top' }, h('h1', {}, 'Готово')), h('div', { class: 'box stack', style: 'text-align:center;padding:40px 20px' },
-    h('h2', {}, `${g.right} из ${n}`), h('p', {}, 'Столько ответов верны.'),
-    h('button', { class: 'btn', onclick: () => { train.game = null; render(true); } }, 'Вернуться к тренировкам')));
 }
 
 // ---------- карточки ----------
@@ -932,7 +876,7 @@ function backupHint() {
 }
 async function backup() {
   const d = new Date(), day = [d.getFullYear(), d.getMonth() + 1, d.getDate()].map(n => String(n).padStart(2, '0')).join('-');
-  const data = JSON.stringify({ app: 'french', v: 1, words: state.words, topics: state.topics, renamed: state.renamed, hidden: state.hidden }, null, 1);
+  const data = JSON.stringify({ app: 'french', v: 1, words: state.words, topics: state.topics, renamed: state.renamed, hidden: state.hidden, days: state.days, lessons: state.lessons }, null, 1);
   const file = new File([data], `french-words-${day}.json`, { type: 'application/json' });
   const count = state.unsaved;
   try {
@@ -957,9 +901,10 @@ async function restore(file) {
       if (!str(w?.fr) || !str(w.ru) || !w.fr.trim() || !w.ru.trim()) continue;
       if (s.words.some(x => x.id === w.id || (noArticle(x.fr) === noArticle(w.fr) && norm(x.ru) === norm(w.ru)))) continue;
       cleanWord(w);
-      s.words.push({ id: str(w.id) ? w.id : newId(), fr: w.fr, ru: w.ru, cfr: str(w.cfr) ? w.cfr : '', cru: str(w.cru) ? w.cru : '', topic: str(w.topic) ? w.topic : 'other', ...(typeof w.hand === 'boolean' && { hand: w.hand }), ...(['auto', 'own'].includes(w.ex) && { ex: w.ex }), t: +w.t || Date.now() });
+      s.words.push({ id: str(w.id) ? w.id : newId(), fr: w.fr, ru: w.ru, cfr: str(w.cfr) ? w.cfr : '', cru: str(w.cru) ? w.cru : '', topic: str(w.topic) ? w.topic : 'other', ...(typeof w.hand === 'boolean' && { hand: w.hand }), ...(['auto', 'own'].includes(w.ex) && { ex: w.ex }), ...(w.lvl > 0 && { lvl: Math.min(5, +w.lvl), due: +w.due || 0, seen: +w.seen || 0 }), t: +w.t || Date.now() });
       added++;
     }
+    for (const k of ['days', 'lessons']) for (const [id, n] of Object.entries(d[k] || {})) if (Number.isFinite(n)) (s[k] ||= {})[id] = Math.max(s[k][id] || 0, n);
     // Удалённая тема остаётся удалённой, только если в ней нет слов
     s.hidden = TOPICS.map(t => t.id).filter(id => (s.hidden.includes(id) || (Array.isArray(d.hidden) && d.hidden.includes(id))) && !s.words.some(w => w.topic === id));
   });
@@ -1013,11 +958,11 @@ function openGoogle() {
 // ---------- запуск ----------
 let tab = 'translate';
 function render(top) {
-  ({ translate: drawTranslate, cards: drawCards, train: drawTrain, words: drawWords })[tab]();
+  ({ translate: drawTranslate, cards: drawCards, learn: drawLearn, train: drawTrain, words: drawWords })[tab]();
   document.querySelectorAll('#tabs button').forEach(b => b.dataset.tab === tab ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'));
   if (top) scrollTo(0, 0);
 }
-function go(t) { stopTalk(); if (t === 'cards') place = { page: 'topics' }; tab = t; render(true); }
+function go(t) { stopTalk(); speech.run++; if (t === 'learn' && tab === 'learn' && !run) learn.id = ''; if (t === 'cards') place = { page: 'topics' }; tab = t; render(true); }
 document.querySelectorAll('#tabs button').forEach(b => b.addEventListener('click', () => go(b.dataset.tab)));
 addEventListener('storage', e => { if (e.key === KEY) { try { state = readState(); if (!sheet.open) render(); } catch {} } });
 document.addEventListener('touchstart', () => {}, { passive: true });
@@ -1026,7 +971,7 @@ if ('serviceWorker' in navigator && location.protocol === 'https:') {
   const had = !!navigator.serviceWorker.controller;
   // Новая версия включается сама, если в этот момент ничего не вводят и не проходят
   navigator.serviceWorker.addEventListener('controllerchange', () => {
-    if (had && !sheet.open && !tr.text && !train.game && !lines.on && place.page !== 'review') location.reload();
+    if (had && !sheet.open && !tr.text && !run && !lines.on && place.page !== 'review') location.reload();
   });
   navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(reg => {
     document.addEventListener('visibilitychange', () => { if (!document.hidden) reg.update().catch(() => {}); });
@@ -1036,9 +981,9 @@ if ('serviceWorker' in navigator && location.protocol === 'https:') {
 function addArticles() {
   if (state.articles) return;
   const to = new Map(state.words.map(w => [w.id, withArticle(w.fr, w.ru)]).filter(([id, fr]) => fr !== state.words.find(w => w.id === id).fr));
-  const run = s => { s.articles = 1; s.words.forEach(w => { if (to.has(w.id)) w.fr = to.get(w.id); }); };
-  if (!to.size) return change(run);
-  if (changeWithUndo(run, `Артикль добавлен: ${nWords(to.size)}`) && !sheet.open && place.page !== 'review' && !train.game) render();
+  const apply = s => { s.articles = 1; s.words.forEach(w => { if (to.has(w.id)) w.fr = to.get(w.id); }); };
+  if (!to.size) return change(apply);
+  if (changeWithUndo(apply, `Артикль добавлен: ${nWords(to.size)}`) && !sheet.open && place.page !== 'review' && !run) render();
 }
 render();
 lexiconReady.then(() => { sortLoose(); addArticles(); }, () => {});
